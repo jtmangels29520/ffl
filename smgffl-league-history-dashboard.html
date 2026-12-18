@@ -1,0 +1,790 @@
+<!DOCTYPE html>
+<html lang="en"><head>
+<script>
+(function() {
+
+
+
+
+
+const realParent = window.parent;
+const downloadTarget = '/';
+const cryptoObj = window.crypto;
+const RealURL = URL;
+const realDecodeURIComponent = decodeURIComponent;
+const RealTextEncoder = TextEncoder;
+const realAtob = atob;
+const realHistory = window.history;
+const RealHashChangeEvent = window.HashChangeEvent;
+const realDispatchEvent = window.dispatchEvent.bind(window);
+
+
+const realFetch = typeof window.fetch === 'function' ? window.fetch.bind(window) : null;
+const HTML_TO_IMAGE_SRC = "https://cdnjs.cloudflare.com/ajax/libs/html-to-image/1.11.13/html-to-image.min.js";
+const HTML_TO_IMAGE_INTEGRITY = "sha512-iZ2ORl595Wx6miw+GuadDet4WQbdSWS3JLMoNfY8cRGoEFy6oT3G9IbcrBeL6AfkgpA51ETt/faX6yLV+/gFJg==";
+let htmlToImageLoad = null;
+const loadHtmlToImage = () => {
+if (!htmlToImageLoad) {
+htmlToImageLoad = (realFetch
+? realFetch(HTML_TO_IMAGE_SRC, { integrity: HTML_TO_IMAGE_INTEGRITY, credentials: 'omit', referrerPolicy: 'no-referrer' })
+: Promise.reject(new Error('fetch unavailable'))
+)
+.then((res) => {
+if (!res.ok) throw new Error('html-to-image failed to load (' + res.status + ')');
+return res.text();
+})
+.then((source) => {
+
+
+const hidden = ['define', 'module', 'exports'].map((k) => {
+const entry = { k, own: Object.prototype.hasOwnProperty.call(window, k), v: window[k] };
+try { window[k] = undefined; } catch (e) {}
+return entry;
+});
+try {
+const el = document.createElement('script');
+el.text = source;
+(document.head || document.documentElement).appendChild(el);
+} finally {
+hidden.forEach(({ k, own, v }) => {
+try { if (own) { window[k] = v; } else { delete window[k]; } } catch (e) {}
+});
+}
+if (!window.htmlToImage) throw new Error('html-to-image unavailable after load');
+return window.htmlToImage;
+});
+
+htmlToImageLoad.catch(() => { htmlToImageLoad = null; });
+}
+return htmlToImageLoad;
+};
+
+
+
+
+const newRequestId =
+cryptoObj && typeof cryptoObj.randomUUID === "function"
+? function () { return cryptoObj.randomUUID(); }
+: function () { return Date.now() + "-" + Math.random(); };
+
+
+
+let callbacksMap = new Map();
+let streamControllers = new Map();
+
+window.claude = {
+complete: (prompt) => {
+return new Promise((resolve, reject) => {
+const id = newRequestId();
+callbacksMap.set(id, { resolve, reject });
+realParent.postMessage({ type: 'claudeComplete', id, prompt }, '*');
+});
+}
+};
+
+
+
+let storageReadsOut = 0;
+try { Object.defineProperty(window, '__storageReadsOut', { configurable: true, get: () => storageReadsOut }); } catch (e) {}
+window.storage = {
+get: (key, shared = false) => {
+return new Promise((resolve, reject) => {
+const id = newRequestId();
+callbacksMap.set(id, { resolve, reject });
+realParent.postMessage({ type: 'storageGet', id, key, shared }, '*');
+storageReadsOut += 1;
+});
+},
+set: (key, value, shared = false) => {
+return new Promise((resolve, reject) => {
+const id = newRequestId();
+callbacksMap.set(id, { resolve, reject });
+realParent.postMessage({ type: 'storageSet', id, key, value, shared }, '*');
+});
+},
+delete: (key, shared = false) => {
+return new Promise((resolve, reject) => {
+const id = newRequestId();
+callbacksMap.set(id, { resolve, reject });
+realParent.postMessage({ type: 'storageDelete', id, key, shared }, '*');
+});
+},
+list: (prefix, shared = false) => {
+return new Promise((resolve, reject) => {
+const id = newRequestId();
+callbacksMap.set(id, { resolve, reject });
+realParent.postMessage({ type: 'storageList', id, prefix, shared }, '*');
+storageReadsOut += 1;
+});
+}
+};
+
+
+const blobsByUrl = new Map();
+const realCreateObjectURL = URL.createObjectURL;
+const realRevokeObjectURL = URL.revokeObjectURL;
+const hasNoOrigin = window.origin === "null";
+URL.createObjectURL = (blob) => {
+const type = String(blob?.type);
+const url = !hasNoOrigin && /^image[/](png|jpe?g|gif|webp|avif|bmp|hei[cf])$/.test(type)
+? realCreateObjectURL(blob.slice(0, blob.size, type))
+: `blob-request://blob-${Date.now()}-${Math.random()}`;
+blobsByUrl.set(url, blob);
+return url;
+};
+URL.revokeObjectURL = (url) => {
+setTimeout(() => blobsByUrl.delete(url));
+realRevokeObjectURL(url);
+};
+
+
+window.fetch = (url, init = {}) => {
+return new Promise((resolve, reject) => {
+const id = newRequestId();
+const channelId = `fetch-${id}-${Date.now()}`;
+
+callbacksMap.set(id, { 
+resolve: (response) => {
+
+
+
+if (response.status === 204 || response.status === 205 || response.status === 304) {
+try {
+resolve(new Response(null, {
+status: response.status,
+statusText: response.statusText,
+headers: response.headers
+}));
+} catch (err) {
+
+reject(new TypeError(
+'Bridge fetch: unconstructable response (status ' + response.status + ')'
+));
+}
+return;
+}
+
+const stream = new ReadableStream({
+start(controller) {
+streamControllers.set(channelId, controller);
+},
+cancel() {
+streamControllers.delete(channelId);
+}
+});
+
+
+
+
+
+
+try {
+resolve(new Response(stream, {
+status: response.status,
+statusText: response.statusText,
+headers: response.headers
+}));
+} catch (err) {
+streamControllers.delete(channelId);
+reject(new TypeError(
+'Bridge fetch: unconstructable response (status ' + response.status + ')'
+));
+}
+},
+reject,
+channelId
+});
+
+realParent.postMessage({
+type: 'proxyFetch',
+id,
+url,
+init,
+channelId
+}, '*');
+});
+};
+
+let setOutOfSight = () => {};
+window.addEventListener('message', async (event) => {
+
+
+if (event.source !== realParent) return;
+if (event.data.type === 'outOfSight') {
+setOutOfSight(event.data.isOut === true);
+return;
+}
+if (event.data.type === 'takeScreenshot') {
+
+
+
+const screenshotNonce = event.data.nonce;
+const rootElement = document.getElementById('artifacts-component-root-html');
+if (!rootElement) {
+realParent.postMessage({
+type: 'screenshotError',
+nonce: screenshotNonce,
+error: new Error('Root element not found'),
+}, '*');
+return;
+}
+
+
+try {
+const htmlToImage = await loadHtmlToImage();
+
+
+const previewHeight = Math.ceil((rootElement.offsetWidth * 630) / 1200);
+const screenshot = await htmlToImage.toPng(rootElement, {
+...(rootElement.offsetHeight > previewHeight && {
+height: previewHeight,
+style: { height: window.getComputedStyle(rootElement).height, minHeight: '0', maxHeight: 'none' },
+}),
+imagePlaceholder:
+"data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAAAXNSR0IArs4c6QAAAA1JREFUGFdjePDgwX8ACOQDoNsk0PMAAAAASUVORK5CYII=",
+});
+realParent.postMessage({
+type: 'screenshotData',
+nonce: screenshotNonce,
+data: screenshot,
+}, '*');
+} catch (err) {
+realParent.postMessage({
+type: 'screenshotError',
+nonce: screenshotNonce,
+error: err instanceof Error ? err : new Error(String(err)),
+}, '*');
+}
+} else if (event.data.type === 'claudeComplete') {
+const callback = callbacksMap.get(event.data.id);
+if (!callback) return;
+if (event.data.error) {
+callback.reject(new Error(event.data.error));
+} else {
+callback.resolve(event.data.completion);
+}
+callbacksMap.delete(event.data.id);
+} else if (event.data.type === 'proxyFetchResponse') {
+const callback = callbacksMap.get(event.data.id);
+if (!callback) return;
+if (event.data.error) {
+callback.reject(new Error(event.data.error));
+callbacksMap.delete(event.data.id);
+} else {
+
+callback.resolve({
+status: event.data.status,
+statusText: event.data.statusText,
+headers: event.data.headers
+});
+
+if (!event.data.body) {
+callbacksMap.delete(event.data.id);
+}
+}
+} else if (event.data.type === 'proxyFetchStream') {
+
+const controller = streamControllers.get(event.data.channelId);
+if (controller) {
+if (event.data.error) {
+controller.error(new Error(event.data.error));
+streamControllers.delete(event.data.channelId);
+} else if (event.data.done) {
+controller.close();
+streamControllers.delete(event.data.channelId);
+
+const callback = Array.from(callbacksMap.entries()).find(
+([_, value]) => value.channelId === event.data.channelId
+);
+if (callback) {
+callbacksMap.delete(callback[0]);
+}
+} else if (event.data.chunk) {
+controller.enqueue(new Uint8Array(event.data.chunk));
+}
+}
+} else if (event.data.type === 'storageGet') {
+const callback = callbacksMap.get(event.data.id);
+if (!callback) return;
+storageReadsOut -= 1;
+if (event.data.error) {
+callback.reject(Object.assign(new Error(event.data.error), { code: event.data.code }));
+} else {
+callback.resolve(event.data.result);
+}
+callbacksMap.delete(event.data.id);
+} else if (event.data.type === 'storageSet') {
+const callback = callbacksMap.get(event.data.id);
+if (!callback) return;
+if (event.data.error) {
+callback.reject(new Error(event.data.error));
+} else {
+callback.resolve(event.data.result);
+}
+callbacksMap.delete(event.data.id);
+} else if (event.data.type === 'storageDelete') {
+const callback = callbacksMap.get(event.data.id);
+if (!callback) return;
+if (event.data.error) {
+callback.reject(new Error(event.data.error));
+} else {
+callback.resolve(event.data.result);
+}
+callbacksMap.delete(event.data.id);
+} else if (event.data.type === 'storageList') {
+const callback = callbacksMap.get(event.data.id);
+if (!callback) return;
+storageReadsOut -= 1;
+if (event.data.error) {
+callback.reject(new Error(event.data.error));
+} else {
+callback.resolve(event.data.result);
+}
+callbacksMap.delete(event.data.id);
+}
+});
+
+
+
+const resolvedHref = (linkEl) => {
+if (typeof linkEl.href === "string") return linkEl.href;
+const written = linkEl.href?.baseVal;
+
+if (!written || written.trim().startsWith("#")) return "";
+try {
+return new RealURL(written, linkEl.baseURI).href;
+} catch (error) {
+return written;
+}
+};
+
+
+
+const sameDocumentFragment = (linkEl) => {
+const written = linkEl.getAttribute("href")?.trim();
+if (!written?.startsWith("#") || document.querySelector("base[href]")) return null;
+return written.slice(1);
+};
+
+
+const focusFragmentTarget = (target, focusVisible) => {
+if (!document.hasFocus() || target === document.body) return;
+target.focus({ preventScroll: true, focusVisible });
+if (document.activeElement === target || target.hasAttribute("tabindex")) return;
+const takeBack = () => {
+if (document.activeElement === target) return;
+target.removeAttribute("tabindex");
+target.removeEventListener("blur", takeBack);
+};
+target.setAttribute("tabindex", "-1");
+target.addEventListener("blur", takeBack);
+target.focus({ preventScroll: true, focusVisible });
+takeBack();
+};
+
+
+const moveAddress = (fragment) => {
+const oldURL = window.location.href;
+const newURL = new RealURL("#" + fragment, oldURL).href;
+if (newURL === oldURL) return;
+try {
+realHistory.replaceState(realHistory.state, "", newURL);
+} catch (error) {
+
+return;
+}
+setTimeout(() => realDispatchEvent(new RealHashChangeEvent("hashchange", { oldURL, newURL })));
+};
+
+const scrollToFragment = (fragment, linkEl) => {
+let decoded = fragment;
+try {
+decoded = realDecodeURIComponent(fragment);
+} catch (error) {}
+let target = document.getElementById(fragment) ?? document.getElementById(decoded);
+for (const named of target ? [] : document.getElementsByName(decoded)) {
+if (named.localName === "a") {
+target = named;
+break;
+}
+}
+if (target) {
+target.scrollIntoView();
+focusFragmentTarget(target, linkEl.matches(":focus-visible"));
+} else if (decoded.toLowerCase() === "top") {
+window.scrollTo(0, 0);
+} else {
+return false;
+}
+return true;
+};
+
+
+const hexPair = /^[0-9a-f]{2}$/i;
+const dataUrlFile = (href) => {
+const hash = href.indexOf("#");
+const url = hash === -1 ? href : href.slice(0, hash);
+const comma = url.indexOf(",");
+if (comma === -1) return null;
+const header = url.slice(0, comma);
+const payload = url.slice(comma + 1);
+const mimeMatch = header.match(/data:([^;]+)/);
+const mimeType = mimeMatch ? mimeMatch[1] : "application/octet-stream";
+const declaredBase64 = header
+.split(";")
+.slice(1)
+.some((param) => param.trim().toLowerCase() === "base64");
+const type = mimeMatch ? mimeMatch[1].trim().toLowerCase() : "";
+const binaryType = type !== "" && !type.startsWith("text/");
+if (declaredBase64 || (binaryType && !payload.includes("%"))) {
+let binary = null;
+try {
+binary = realAtob(
+payload.replace(/%([0-9a-f]{2})/gi, (_, hex) => String.fromCharCode(parseInt(hex, 16))),
+);
+} catch (error) {
+if (declaredBase64) return null;
+}
+if (binary !== null) {
+const bytes = new Uint8Array(binary.length);
+for (let i = 0; i < binary.length; i++) {
+bytes[i] = binary.charCodeAt(i);
+}
+return { mimeType, data: bytes.buffer };
+}
+}
+const input = new RealTextEncoder().encode(payload);
+const bytes = new Uint8Array(input.length);
+let length = 0;
+for (let i = 0; i < input.length; i++) {
+if (input[i] === 0x25 && i + 2 < input.length) {
+const pair = String.fromCharCode(input[i + 1], input[i + 2]);
+if (hexPair.test(pair)) {
+bytes[length++] = parseInt(pair, 16);
+i += 2;
+continue;
+}
+}
+bytes[length++] = input[i];
+}
+return { mimeType, data: bytes.slice(0, length).buffer };
+};
+
+const onLinkClick = (event) => {
+
+if (typeof event.target?.closest !== "function") return;
+
+const linkEl = event.target.closest("a, area[href]");
+const href = linkEl && resolvedHref(linkEl);
+if (!href) return;
+
+const fragment = sameDocumentFragment(linkEl);
+if (fragment !== null) {
+const handledByArtifact = event.defaultPrevented;
+event.preventDefault();
+if (handledByArtifact || fragment === "") return;
+
+if (false && (event.isTrusted || document.hasFocus())) moveAddress(fragment);
+if (scrollToFragment(fragment, linkEl)) return;
+
+
+realParent.postMessage({ type: 'openExternal', href }, '*');
+return;
+}
+const filename = linkEl.getAttribute("download") ?? "";
+
+event.preventDefault();
+event.stopImmediatePropagation();
+followLink(href, filename);
+};
+
+const followLink = (href, filename) => {
+if (/^blob(-request)?:/.test(href)) {
+const blob = blobsByUrl.get(href);
+if (!blob) return;
+void blob.arrayBuffer().then((data) => {
+realParent.postMessage({
+type: "downloadFile",
+filename,
+data,
+mimeType: blob.type || "application/octet-stream",
+}, downloadTarget);
+});
+} else if (href.startsWith("data:")) {
+const file = dataUrlFile(href);
+if (!file) return;
+realParent.postMessage({
+type: "downloadFile",
+filename,
+data: file.data,
+mimeType: file.mimeType,
+}, downloadTarget);
+} else {
+let linkUrl;
+try {
+linkUrl = new URL(href);
+} catch (error) {
+return;
+}
+
+if (linkUrl.hostname === window.location.hostname) return;
+
+realParent.postMessage({
+type: 'openExternal',
+href,
+}, '*');
+}
+};
+window.addEventListener('click', onLinkClick);
+
+
+
+const RealAnchor = window.HTMLAnchorElement;
+const RealMouseEvent = window.MouseEvent;
+const anchorProto = RealAnchor?.prototype;
+const superProto = anchorProto && Object.getPrototypeOf(anchorProto);
+if (typeof RealAnchor === 'function' && typeof RealMouseEvent === 'function' && typeof superProto?.click === 'function' && typeof superProto?.dispatchEvent === 'function') {
+const onMissedClick = (event) => {
+if (!event.defaultPrevented) onLinkClick(event);
+};
+
+
+window.addEventListener('click', (event) => {
+const pressed = event.composedPath().find((el) => ['a', 'input', 'label', 'summary'].includes(el.localName));
+if (pressed instanceof RealAnchor && !pressed.isContentEditable && event instanceof RealMouseEvent && event.cancelable) setTimeout(() => {
+if (!event.defaultPrevented && pressed.matches('[download][href^="blob:"]')) followLink(pressed.href, pressed.download);
+});
+}, true);
+
+const listening = new WeakSet();
+const callHearingMissed = (anchor, bubbles, call) => {
+if (!(anchor instanceof RealAnchor) || !anchor.matches('[download], [href^="blob:"]') || (anchor.isConnected && bubbles) || listening.has(anchor)) {
+return call();
+}
+listening.add(anchor);
+anchor.addEventListener('click', onMissedClick);
+try {
+return call();
+} finally {
+listening.delete(anchor);
+anchor.removeEventListener('click', onMissedClick);
+}
+};
+anchorProto.click = function () {
+return callHearingMissed(this, true, () => superProto.click.call(this));
+};
+anchorProto.dispatchEvent = function (event) {
+const call = () => superProto.dispatchEvent.call(this, event);
+return event instanceof RealMouseEvent && event.type === 'click' ? callHearingMissed(this, event.bubbles, call) : call();
+};
+}
+
+const originalOpen = window.open;
+window.open = function (url) {
+realParent.postMessage({
+type: "openExternal",
+href: url,
+}, "*");
+};
+
+window.addEventListener('error', (event) => {
+realParent.postMessage({ type: 'console', message: 'Uncaught Error: ' + event.message }, '*');
+});
+const { failedLoadText, forwardConsole } = (() => {
+function failedLoadText(r){try{const t=r;if(t.isTrusted!==!0||t.type!=="error")return;const e=t.target,i=e.complete===!1||e.naturalWidth>0||e.error===null;if(e.nodeType!==1||i)return;const n=e.currentSrc!==e.src&&e.currentSrc||e.getAttribute("src")||e.getAttribute("href");return n?`Couldn\u2019t load ${n.length>200?n.slice(0,100)+"\u2026"+n.slice(-100):n}`:void 0}catch{return}}function forwardConsole(r,t){const e=String,i=o=>{try{return failedLoadText(o)??e(o??"")}catch{return"[object Object]"}},n=[["log",""],["error","Error: "],["warn","Warning: "]];for(const[o,s]of n){const u=r[o];r[o]=(...c)=>{u.apply(r,c),t(s+c.map(i).join(" "))}}}
+return { failedLoadText, forwardConsole };
+})();
+
+
+window.addEventListener('unhandledrejection', (event) => {
+
+const failedLoad = failedLoadText(event.reason);
+setTimeout(() => {
+if (event.defaultPrevented || document.readyState === 'loading' || !window.innerHeight) return;
+for (const el of document.querySelectorAll('body *')) {
+if (el.getBoundingClientRect().height > 0) return;
+}
+if (document.body?.innerText.trim()) return;
+realParent.postMessage({ type: 'console', message: 'Uncaught Error: ' + (event.reason?.message || failedLoad || event.reason) }, '*');
+}, 1000);
+});
+
+try {
+(() => {
+const u=URL;function guardAgainstLeaving(t,d,g){const{navigation:n}=t;if(t===t.top||!(n instanceof t.EventTarget&&"currentEntry"in n))return()=>{};const{document:o,navigator:s}=t,i="userAgentData"in s,v=i?/^about:/:/^(?!https?:|data:|blob:)/,c=a=>{const{canIntercept:f,destination:l,downloadRequest:h}=a;if(a.defaultPrevented||!a.cancelable||f||h!==null||v.test(l.url)||(a.preventDefault(),!o.hasFocus()||!i&&o.activeElement?.matches(":read-write")))return;const e=new u(l.url),r=new u(o.baseURI);e.protocol==="blob:"||e.origin!==r.origin?s.userActivation?.isActive!==!1&&d(e.href):i&&e.hash&&e.pathname+e.search===r.pathname+r.search&&g?.(e.hash.slice(1))};return n.addEventListener("navigate",c),()=>n.removeEventListener("navigate",c)}
+guardAgainstLeaving(window, (href) => followLink(href, ""), (fragment) => {
+if (false) moveAddress(fragment);
+scrollToFragment(fragment, document.activeElement ?? document.documentElement);
+});
+})();
+} catch (e) {}
+
+
+try {
+(() => {
+function hearStoppedLinkClicks(o,l){const i=Reflect.get(o.EventTarget.prototype,"addEventListener"),r=o.setTimeout.bind(o);o.addEventListener("click",t=>{const s=t.target.closest?.("a, area[href], input, label, select, summary, textarea");if(!s?.matches("a, area")||!(t.isTrusted||s.hasAttribute("download")))return;const a=t.composedPath(),n=a.slice(a.indexOf(s),-1),c=e=>{e===t&&t.cancelBubble&&!t.defaultPrevented&&l(t,s)};for(const e of n)i.call(e,"click",c);r(()=>{for(const e of n)e.removeEventListener("click",c)})},!0)}
+hearStoppedLinkClicks(window, (event, linkEl) => {
+
+const href = resolvedHref(linkEl);
+const elsewhere = /^(https?|blob-request|data):/.test(href) && !href.startsWith(new RealURL(linkEl.baseURI).origin + "/");
+if (elsewhere && !linkEl.isContentEditable) onLinkClick(event);
+});
+})();
+} catch (e) {}
+
+try {
+if (false) (() => {
+const z=/^(text|search|url|tel|email|password|number|date|month|week|time|datetime-local)$/;function sendSubmitEvents(o,x){const{document:d,SubmitEvent:K}=o,{apply:C,get:m,getPrototypeOf:D}=Reflect,{stringify:I}=JSON,{max:R}=Math,q=String,s=o.HTMLFormElement.prototype,V=o.Document.prototype,p=m(s,"requestSubmit");let M=!p;const u=d.createElement("form");if(u.addEventListener("submit",t=>{M=!0,t.preventDefault(),t.stopPropagation()}),d.documentElement.append(u),u.requestSubmit?.(),u.remove(),M)return()=>{};const k=o.setTimeout.bind(o),_=o.clearTimeout.bind(o),c=(t,e)=>m(s,e,t),E=new WeakSet,H=t=>/^(submit|image)$/.test(t.type),f=(t,e)=>{if(E.has(t)||!c(t,"isConnected"))return;const n=V.hasFocus.call(d)?"reportValidity":"checkValidity";E.add(t);const r=(c(t,"noValidate")||e?.formNoValidate||s[n].call(t))&&s.dispatchEvent.call(t,new K("submit",{bubbles:!0,cancelable:!0,submitter:e}));E.delete(t),r&&(e?.formMethod||c(t,"method"))==="dialog"&&s.closest.call(t,"dialog")?.close(e?.getAttribute("value")??void 0)},T=t=>t.composedPath().find(e=>e.tagName==="BUTTON"||e.tagName==="INPUT");let b=0,S=0;const O=t=>{b+=t.filter(({target:e,attributeName:n,oldValue:r})=>!n||s.getAttribute.call(e,n)!==r).length},g=new o.MutationObserver(O),h=t=>{O(g.takeRecords());const e=[...c(t,"elements")];return I([b,e.map(n=>[n.checked,q(n.value)])])},N=(t,e)=>{for(const n of[d,t.getRootNode()])g.observe(n,{subtree:!0,childList:!0,attributeOldValue:!0,characterData:!0});return _(S),S=k(()=>g.disconnect(),1e3),h(e)},v=()=>{b++};let L;const F=t=>{const e=T(t);L=t.type==="keydown"&&t.key==="Enter"&&e?.form?N(e,e.form):void 0},P=new WeakMap,W=t=>{const e=T(t);if(e?.form){const n=N(e,e.form);P.set(e,t.isTrusted&&!t.detail&&L||n)}},A=new WeakSet,y=o.EventTarget.prototype,U=Object.freeze({__proto__:null,apply(t,e,n){C(t,e,n),e&&n[0]==="click"&&A.add(e)}}),B=m(y,"addEventListener");y.addEventListener=new Proxy(B,U);const j=t=>{const e=x?.(t);return!!(e?e.onClick:t.onclick)},$=(t,e)=>{const n=t.composedPath(),r=R(n.indexOf(e.form),n.indexOf(e)+1),i=e.hasAttribute("type");return n.slice(0,r).some(l=>j(l)||!i&&A.has(l))},w=Object.entries({click:W,copy:v,DOMActivate:t=>{const e=T(t);t.isTrusted&&e?.form&&H(e)&&!e.matches(":disabled")&&!$(t,e)&&h(e.form)===P.get(e)&&f(e.form,e)},keydown:F,keypress:t=>{const e=t.composedPath()[0],{form:n}=e,r=a=>a.tagName==="INPUT"&&z.test(a.type);if(!t.isTrusted||t.key!=="Enter"||!n||!r(e))return;const i=e.getRootNode(),l=[...c(n,"elements"),...D(i).querySelectorAll.call(i,"input[type=image]")].filter(a=>a.form===n);if(l.filter(r).length===1&&!l.some(H)){const a=L;k(()=>{!t.defaultPrevented&&h(n)===a&&f(n,null)})}},keyup:F,focusin:v,submit:v});for(const[t,e]of w)o.addEventListener(t,e,!0);return s.requestSubmit=function(t){p.call(this,t),f(this,t??null)},()=>{for(const[t,e]of w)o.removeEventListener(t,e,!0);s.requestSubmit=p,y.addEventListener=B}}
+sendSubmitEvents(window);
+})();
+} catch (e) {}
+
+try {
+(() => {
+const m=1e3,b=Reflect.apply;function lacksWebgl(e,l=Object.getOwnPropertyDescriptor(e.HTMLCanvasElement.prototype,"getContext")?.value){if(typeof e.WebGLRenderingContext!="function")return!0;if(typeof l!="function")return!1;const u=e.document.createElement("canvas"),o=b(l,u,["webgl"])??b(l,u,["experimental-webgl"]);return o instanceof e.WebGLRenderingContext&&o.getExtension("WEBGL_lose_context")?.loseContext(),o===null}function watchWebgl(e,l){const u=e.setTimeout.bind(e),o=e.HTMLCanvasElement.prototype,i=Object.getOwnPropertyDescriptor(o,"getContext"),f=i?.value;if(!i||typeof f!="function")return()=>{};let s=!1,d=!1,p=!1,c=null;const g=new WeakSet,h=new WeakSet,C=t=>{const{width:n,height:r}=t.getBoundingClientRect();return t.isConnected&&t.ownerDocument===e.document&&n>0&&r>0},a=()=>{d||(d=p)},L=(t,n,r)=>{if(n!=="webgl"&&n!=="webgl2"&&n!=="experimental-webgl"){r&&h.add(t);return}if(r){c=!0;return}s||g.has(t)||(c??(c=!lacksWebgl(e,f)),!c&&(g.add(t),e.addEventListener("error",a),e.addEventListener("unhandledrejection",a),p=!0,u(()=>{p=!1},0),u(()=>{!s&&!h.has(t)&&(d||C(t))&&(s=!0,l())},1e3)))};return Object.defineProperty(o,"getContext",{...i,value:function(...n){const r=b(f,this,n);try{L(this,n[0],r!==null)}catch{}return r}}),()=>{s=!0,e.removeEventListener("error",a),e.removeEventListener("unhandledrejection",a),Object.defineProperty(o,"getContext",i)}}
+watchWebgl(window, () => realParent.postMessage({ type: 'webglUnavailable' }, '*'));
+})();
+} catch (e) {}
+
+        try {
+          (() => {
+            "use strict";var pageSight=(()=>{var W=Object.defineProperty;var le=Object.getOwnPropertyDescriptor;var ue=Object.getOwnPropertyNames;var de=Object.prototype.hasOwnProperty;var fe=(e,t)=>{for(var n in t)W(e,n,{get:t[n],enumerable:!0})},me=(e,t,n,i)=>{if(t&&typeof t=="object"||typeof t=="function")for(let o of ue(t))!de.call(e,o)&&o!==n&&W(e,o,{get:()=>t[o],enumerable:!(i=le(t,o))||i.enumerable});return e};var pe=e=>me(W({},"__esModule",{value:!0}),e);var Ie={};fe(Ie,{followPageSight:()=>We});var he;function U(e){he?.(e)}var j=256,ve=3,w=new Map,y=new Set,H=new Set,k=new Map,M=new Map,x=new Set,v=new Map,P=new Set,r,p=!1,s=!1,d=new Map,I=new Set,Z=200,Q;var L=0,A=()=>{};function T(e,t){try{e?.(t)}catch{}}function q(e){try{return new DOMException(e,"AbortError")}catch(t){return t}}var ee=()=>q("play() was not carried out because the artifact was hidden when it was called; call play() again if playback is still wanted"),we=()=>q("The play() request was interrupted because the media was removed from the document");function g(e){return typeof e=="object"&&e!==null&&"paused"in e&&typeof e.pause=="function"}var R=(e,t)=>{let n=Object.getPrototypeOf(e);return t===void 0?Reflect.get(n,"muted",e):Reflect.set(n,"muted",t,e)};function te(e){let t=R(e)===!0;if(t||R(e,!0),d.has(e)){t||d.set(e,!1);return}d.set(e,t),Object.defineProperty(e,"muted",{configurable:!0,get:()=>d.get(e),set:n=>{d.get(e)!==!!n&&(d.set(e,!!n),setTimeout(()=>e.dispatchEvent(new Event("volumechange"))))}})}function ne(e){try{let t=d.get(e);d.delete(e),Reflect.deleteProperty(e,"muted"),R(e)!==t&&R(e,t)}catch{}}function E(e,t=!1){try{s&&(e.localName==="audio"||e.localName==="video")&&te(e)}catch{}try{if(p&&!e.paused){L++;try{e.pause()}finally{L--}t&&!w.has(e)&&(y.size>=j&&Ee(),y.add(e)),w.set(e,e.isConnected)}}catch{}}function ye(e){try{let t=r?.outlets.get(e);t&&s&&(t.gain.value=0,I.add(t))}catch{}}function K(e){if(ye(e),!!p)try{if(P.has(e)||(P.add(e),e.addEventListener("statechange",oe)),e.state==="running"){H.add(e),L++;try{Promise.resolve(e.suspend()).catch(A)}finally{L--}}}catch{}}function Ee(){for(let e of y)try{w.get(e)===!0&&!e.isConnected&&(w.delete(e),y.delete(e))}catch{}}function oe(){K(this)}var ke=e=>w.has(e)&&!y.has(e);function B(e){try{let t=e.duration,n=typeof t=="number"&&t<=ve;return e.loop||e.muted||e.volume===0||!n}catch{return!0}}function Me(e){if(g(e)){if(!p){E(e);return}return!e.paused&&L===0&&E(e,!0),Y(k,e,e.isConnected,!0)}if(p&&typeof e.resume=="function")return Y(M,e,!1,!1)}function Y(e,t,n,i){let o=e.get(t);if(o)o.connected=n;else{if(e.size>=j)return i?Promise.reject(ee()):void 0;let c=A,a=A;o={promise:new Promise((u,h)=>{c=u,a=h}),resolve:c,reject:a,connected:n},e.set(t,o)}return o.promise}function Te(e){try{Promise.resolve(e.release()).catch(A)}catch{}}function Le(){return Promise.reject(new DOMException("The requesting page is not visible: the panel showing it is closed.","NotAllowedError"))}function ge(e){g(e)?E(e,!0):"released"in e?p&&Te(e):K(e)}function Se(e){if(!(L>0))if(g(e)){let t=k.get(e);k.delete(e),w.delete(e),y.delete(e),T(t?.reject,q("The play() request was interrupted by a call to pause()"))}else{let t=M.get(e);M.delete(e),H.delete(e),T(t?.resolve)}}function F(e){g(e.target)&&E(e.target,!0)}var $=new WeakSet,be=/^function focus\(\) \{\s*\[native code\]\s*\}$/;function xe(e){if(e===null||$.has(e.HTMLElement))return;$.add(e.HTMLElement);let t=(n,i)=>{let o=n&&Reflect.get(n,i);typeof o=="function"&&Reflect.set(n,i,function(...c){if(!p||document.hasFocus()||navigator.userActivation?.isActive)return o.apply(this,c);if(U(this),i==="select"){let a=this;try{a.setSelectionRange(0,a.value.length)}catch{}}})};be.test(String(e.focus))&&t(e,"focus");for(let n of[e.HTMLElement,e.SVGElement,e.MathMLElement])t(n?.prototype,"focus");t(e.HTMLInputElement.prototype,"select"),t(e.HTMLTextAreaElement.prototype,"select")}function Ae(e){try{let t=e?.speechSynthesis;t&&(t.speaking||t.pending)&&t.cancel()}catch{}}function X(){try{for(let e of v.keys()){Ae(e.defaultView);for(let t of e.querySelectorAll("iframe")){let n=G(t);n&&!v.has(n)&&C(t)}}for(let e of d.keys())e.ownerDocument.defaultView===null&&!r?.media.has(e)||!e.isConnected&&!e.autoplay&&e.paused?ne(e):te(e);for(let e of r?.media??[])e.paused||E(e,!0)}catch{}}var J=new WeakSet;function Ce(e){try{let t=e?.SpeechSynthesis?.prototype;if(!e||!t||J.has(t))return;J.add(t);let n=Reflect.get(t,"speak"),i=e.SpeechSynthesisErrorEvent;t.speak=function(o){if(!s){n.call(this,o);return}let c=new i("error",{utterance:o,error:"canceled"});setTimeout(()=>o.dispatchEvent(c),Z)}}catch{}}function G(e){try{return e.localName==="iframe"?e.contentDocument:null}catch{return null}}function C(e){s&&g(e)&&E(e,!0);let t=e.shadowRoot??G(e);t?.nodeType===9&&ce(t),t&&s&&D(t);for(let n of t?.querySelectorAll("*")??[])C(n)}function He(e){try{for(let{addedNodes:t}of e)for(let n of t)if(n.nodeType===1){C(n);for(let i of n.querySelectorAll("*"))C(i)}}catch{}}function ie(e){try{C(e.target)}catch{}}function ae(e){try{e.removeEventListener("load",ie,!0),v.get(e)?.disconnect()}catch{}v.delete(e)}function ce(e){if(e.addEventListener("load",ie,!0),s&&Ce(e.defaultView),v.has(e))return;for(let n of v.keys())n.defaultView===null&&ae(n);let t;try{xe(e.defaultView),t=new MutationObserver(He),t.observe(e,{childList:!0,subtree:!0})}catch{}v.set(e,t)}function D(e){x.size>=j&&x.clear(),x.add(e),e.addEventListener("play",F,!0),e.addEventListener("volumechange",F,!0)}function _(e){if(e.nodeType===9){let t=e;ce(t),D(t)}else s&&D(e);for(let t of e.querySelectorAll("audio,video"))E(t);for(let t of e.querySelectorAll("*")){t.shadowRoot&&_(t.shadowRoot);let n=G(t);n&&_(n)}}function N(e,t){try{Promise.resolve(g(e)?e.play():e.resume()).then(t?.resolve,t?.reject??A)}catch(n){T(t?.reject,n)}}function re(e,t){r=t??r,s=e===!0,Pe(),clearInterval(Q),s&&(X(),Q=setInterval(X,Z))}function Pe(){let e=p||s;if(r&&(r.gate=e?Me:null,r.refuse=p?Le:null,r.onStart=e?ge:null,r.onStop=e?Se:null),e){try{_(document)}catch{}for(let t of r?.media??[])E(t)}else Re();for(let t of r?.contexts??[])K(t);if(!s){for(let t of d.keys())ne(t);for(let t of I)t.gain.value=1;I.clear()}p||(Fe(),Ne())}function Re(){for(let e of v.keys())ae(e);for(let e of x)try{e.removeEventListener("play",F,!0),e.removeEventListener("volumechange",F,!0)}catch{}x.clear();for(let e of P)try{e.removeEventListener("statechange",oe)}catch{}P.clear()}function Fe(){for(let[e,t]of k)try{t.connected&&!e.isConnected?T(t.reject,we()):!ke(e)&&!B(e)?T(t.reject,ee()):N(e,t)}catch(n){T(t.reject,n)}for(let[e,t]of w)try{let n=t&&!e.isConnected,i=y.has(e)&&!B(e);!k.has(e)&&!n&&!i&&N(e)}catch{}w.clear(),y.clear(),k.clear()}function Ne(){for(let e of H)try{!M.has(e)&&e.state!=="closed"&&N(e)}catch{}H.clear();for(let[e,t]of M)N(e,t);M.clear()}function V(e,t,n){for(let i of e)n(i)&&e.delete(i);e.size>=256&&!e.has(t)&&e.delete(e.values().next().value),e.add(t)}function S(e,t,n,i){try{let o=e[t];if(typeof o!="function")return;e[t]=function(...c){let a=c[0];if(i){let u;try{u=i(this,c)}catch{}if(u!==void 0)return u}let l=o.apply(this,c);try{n?.(this)}catch{}return l===c[0]?a:l}}catch{}}var Oe=()=>{},z;function se(){if(z)return z;let e={media:new Set,contexts:new Set,outlets:new WeakMap,wakeLocks:new Set,gate:null,refuse:null,onStart:null,onStop:null};z=e;let t=a=>e.gate?.(a),n=a=>{e.onStop?.(a)},i=window.HTMLMediaElement?.prototype;i&&(S(i,"play",a=>{V(e.media,a,l=>l.paused),e.onStart?.(a)},t),S(i,"pause",n));let o=window.AudioContext,c=window.AudioNode?.prototype;if(o&&c){let{connect:a}=c,{createGain:l}=o.prototype,u=(h,f)=>{let m=h.context,O=f[0];if(m instanceof o&&O instanceof AudioDestinationNode&&O.context===m){let b=e.outlets.get(m);b||(b=l.call(m),a.call(b,O),e.outlets.set(m,b)),f[0]=b}};S(c,"connect",h=>{let f=h.context;f instanceof o&&(V(e.contexts,f,m=>m.state==="closed"),e.onStart?.(f))},u),S(c,"disconnect",void 0,u),S(o.prototype,"resume",void 0,t),S(o.prototype,"suspend",n)}try{let a=window.WakeLock?.prototype,l=a?.request;a&&typeof l=="function"&&(a.request=function(...u){if(e.refuse)return e.refuse();let h=l.apply(this,u);return Promise.resolve(h).then(f=>{V(e.wakeLocks,f,m=>m.released),e.onStart?.(f)},Oe),h})}catch{}return e}function We(){let e=se(),t=!1,n=!1,i=()=>{t&&n&&window.storage?.list("").catch(()=>{})};return window.addEventListener("storage",()=>{n=!0,i()}),o=>{t=o,re(o,e),i()}}return pe(Ie);})();
+            setOutOfSight = pageSight.followPageSight();
+          })();
+        } catch (e) {}
+
+        try {
+          (() => {
+            const H=Reflect.apply,x=/^(pointer|mouse)(down|up)$|^touch(start|end)$|^click$/,R=500;function gateFocus(t,M){const o=t.document,a=o.hasFocus.bind(o),m=t.setTimeout.bind(t),g=t.queueMicrotask.bind(t),y=t.performance.now.bind(t.performance),L=t.Element;let l=null,i={},E=null,f=!1,d=!1,p=0;const r=(e,n)=>{const s=e,b=s[n];return s[n]=function(...v){const k=t.event;if(a()||y()<p||k?.isTrusted&&x.test(k.type)){H(b,this,v);return}E=o.activeElement,this instanceof L?(this===l||!f)&&(i={...this===l&&i,[n]:v},l=this,f=!0,g(()=>f=!1)):l??(l=o.body),d||(d=!0,M())},()=>{s[n]=b}},S=[r(t,"focus"),r(t.HTMLElement.prototype,"focus"),r(t.SVGElement.prototype,"focus"),r(t.HTMLInputElement.prototype,"select"),r(t.HTMLTextAreaElement.prototype,"select")];let u=null;const T=()=>{const e=u;if(u=null,!a())return;const n=l,s=i;l=null,i={},(o.activeElement===o.body||e===null&&o.activeElement===E)&&o.getSelection()?.isCollapsed!==!1&&(e===null||e==="mouse")&&(n?.localName==="iframe"&&n.blur(),n?.focus({...s.focus?.[0],...e!==null&&{preventScroll:!0}}),s.select&&n?.select())},h=new AbortController,c=(e,n,s=!1)=>t.addEventListener(e,n,{capture:s,signal:h.signal});c("pointerdown",e=>u=e.pointerType,!0),c("pointercancel",()=>u=null,!0),c("blur",()=>{u=null,p=0});for(const e of["pointerdown","contextmenu"])c(e,n=>{n.isTrusted&&(n.button>0||e==="contextmenu")&&(p=y()+R)},!0);return c("click",e=>{e.isTrusted&&u!==null&&!a()&&t.focus(),m(T,0)},!0),c("focus",()=>{d=!1,m(()=>u??T(),0)},!0),()=>{h.abort(),l=null,S.forEach(e=>e())}}
+            gateFocus(window, () => realParent.postMessage({ type: 'focusRefused' }, '*'));
+          })();
+        } catch (e) {}
+
+
+forwardConsole(window.console, (line) => realParent.postMessage({ type: 'console', message: line }, '*'));
+})();
+</script>
+<style id="claude-scrollbar">@layer claude-scrollbar{*{scrollbar-width:thin}html{scrollbar-color:rgb(128 128 128 / 50%) transparent}}</style><script>
+(function(){"use strict";if(window.__coworkHtmlReviewGuest)return;window.__coworkHtmlReviewGuest=2;var READY_TYPE="__cowork_html_review_ready__";var SEL_CLASS="__cwhr-sel";var CONTEXT_LEN=32;var EXACT_CAP=1000;var port=null;var mode=false;var chordLive=false;var altLive=false;var altText=false;var aiming=false;var altPress=false;var tookWords=false;var pointerEl=null;var overField=false;var pins=[];var quotes=[];var quoteRanges=Object.create(null);var hoverEl=null;var selected=null;var hasTextSel=false;var rafPending=false;var _MessageChannel=window.MessageChannel;var _topPost=window.top.postMessage.bind(window.top);var _frame=window.frameElement;function scaled(px){return _frame&&_frame.offsetWidth?px*_frame.getBoundingClientRect().width/ _frame.offsetWidth:px;}function scaledBox(r){var k=scaled(1);return{x:r.left*k,y:r.top*k,w:r.width*k,h:r.height*k};}function visibleText(el){var t=typeof el.innerText==="string"?el.innerText:(el.textContent||"");return t.replace(/\s+/g," ").trim();}var BUBBLE_CURSOR= "url(\"data:image/svg+xml,%3Csvg%20xmlns%3D'http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg'%20width%3D'24'%20height%3D'24'%20viewBox%3D'0%200%2024%2024'%3E%3Cpath%20d%3D'M12%20.5h0A11.5%2011.5%200%200%201%2023.5%2012v0A11.5%2011.5%200%200%201%2012%2023.5H2.5a2%202%200%200%201-2-2V12A11.5%2011.5%200%200%201%2012%20.5Z'%20fill%3D'%23fff'%20stroke%3D'rgba(0%2C0%2C0%2C0.22)'%20stroke-width%3D'1'%2F%3E%3C%2Fsvg%3E\") 1 23, url(\"data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABgAAAAYCAYAAADgdz34AAACjklEQVR4AbRWS2gaURR9TGpiFTUEWpKQkA+EruqizWcRSBRT/G8KKpXiyo0ra1fVNiDFLmypFUo3iht/iO4Uay1FGwtFECl1p6KWLly4CGqrSMTY+wRFQ7WhGYd7Zu697845b+7M8B6BJh+UxcXFG3a7XeTxeHQAC+C12+1+ZLPZhHgMbp8FjLWxAkaj8U48Hg8lEomfIpEoLBaLLTKZTAd4LJFI3kD8HsZ+xGKxoMFgYI9T+JvAtUAg8FylUn3hcDj8ra0t6vLyMmKxWIhCofSAfZyDMRqXy+Wr1eqvPp/vKYjMAEZsRMDpdN6MRCKf+Xz+8cbGBm2kckIAtXShUGgKh8Mnfr9/Ybh0IKDT6a4vLS19EggE+wwGY7jmUj6TyUTQyv35+fmP0MbBexkISKVS+97e3u1LsU0oAo67Go3G1i/pCZjN5t3Nzc0H/zPzPlH/ip8EWvbQYrHs4hwWmN3e3n62traGfZy7MtbX12fYbPYTIKIQOzs7C6urq/cgINVWVlaO4EtjEXq9nken06mksgMZtJthtVp5xNzcHBsEIEWu0Wg0RKVS2USz2WTigFx6hPCkMTfRarXgB6WQzd/j63Q6bdK+nB7j0KnRaCCCIMpTE4D2oEql8m1qAvV6/VSr1U5PIJvN+qFjv6fyBIVC4ZfD4XgJAmekC9RqNZROp1+FQqESCCDSBWCVO1EoFC8wOQZpAnjm0Wj0O/xX94H4HNAzotvtNnreFU6lUgllMplAMpnclcvlp8NURC6Xi8BLGc5N9NvtNqpWq6hcLqN8Pn8OLUkAMe/g4EAOG4WzizcTJpPpA6zFIpfL9Ra2I45/IRgM2lKp1LtisXjs9XpvHR4eHimVythF4n78BwAA//8r8OPFAAAABklEQVQDAPCY8Oae0TJxAAAAAElFTkSuQmCC\") 1 23, default";function injectStyle(){var style=document.createElement("style");var ANY=":not(#__cwhr_)";var MODE="html[data-cwhr-mode]";var COMPOSING=MODE+"[data-cwhr-composing]";var AIM="html[data-cwhr-aim]";style.textContent="."+SEL_CLASS+"{outline:1px solid hsl(40 70% 40%) !important;outline-offset:0;}"+MODE+ANY+","+MODE+" "+ANY+"{cursor:"+BUBBLE_CURSOR+" !important;}"+COMPOSING+ANY+","+COMPOSING+" "+ANY+"{cursor:default !important;}"+AIM+ANY+","+AIM+" "+ANY+"{cursor:"+BUBBLE_CURSOR+" !important;}";(document.head||document.documentElement).appendChild(style);}function isUnique(sel){try{return document.querySelectorAll(sel).length===1;}catch(e){return false;}}function hasInvisibles(s){for(var i=0;i<s.length;i++){var c=s.codePointAt(i);if(c>0xffff)i++;if(c<=0x1f||c===0x061c||c===0x070f||c===0xad||(c>=0x7f&&c<=0x9f)||c===0x115f||c===0x1160||c===0x180e||(c>=0x200b&&c<=0x200f)||(c>=0x202a&&c<=0x202e)||(c>=0x2060&&c<=0x2064)||(c>=0x2066&&c<=0x2069)||c===0x3164||c===0xfeff||(c>=0xfff9&&c<=0xfffb)||c===0xffa0||(c>=0xe0000&&c<=0xe007f)){return true;}}return false;}function escapeAttr(v){return String(v).replace(/\\/g,"\\\\").replace(/"/g,'\\"');}function selectorFor(el){if(el.id&&!hasInvisibles(el.id)&&isUnique("#"+CSS.escape(el.id))){return"#"+CSS.escape(el.id);}for(var i=0;i<el.attributes.length;i++){var attr=el.attributes[i];if(attr.name.indexOf("data-")===0&&attr.value&&!hasInvisibles(attr.value)){var dataSel="["+attr.name+'="'+escapeAttr(attr.value)+'"]';if(isUnique(dataSel))return dataSel;}}var parts=[];var cur=el;while(cur&&cur!==document.body&&cur.nodeType===1&&parts.length<10){var sel=cur.tagName.toLowerCase();var parent=cur.parentElement;if(parent){var sameTag=[];for(var c=0;c<parent.children.length;c++){if(parent.children[c].tagName===cur.tagName)sameTag.push(parent.children[c]);}if(sameTag.length>1){sel+=":nth-of-type("+(sameTag.indexOf(cur)+1)+")";}}parts.unshift(sel);if(parent&&parent.id&&!hasInvisibles(parent.id)&&isUnique("#"+CSS.escape(parent.id))){parts.unshift("#"+CSS.escape(parent.id));return parts.join(" > ");}cur=parent;}if(cur===document.body){parts.unshift("body");return parts.join(" > ");}return":not(*)";}function descriptorFor(el){var tag="<"+el.tagName.toLowerCase()+">";var idPart=el.id?" #"+el.id:"";var text=visibleText(el).slice(0,60);var textPart=text?' "'+text+'"':"";var section=el.parentElement;while(section&&(!section.id||section.id.indexOf("artifacts-component-root")===0)){section=section.parentElement;}var sectionPart=section&&section.id?" in #"+section.id:"";return(tag+idPart+textPart+sectionPart).slice(0,400);}function textOffset(node,offset){var body=document.body;if(!body)return-1;try{var pre=document.createRange();pre.selectNodeContents(body);pre.setEnd(node,offset);return pre.toString().length;}catch(e){return-1;}}function rangeForOffsets(start,end){var body=document.body;if(!body)return null;var walker=document.createTreeWalker(body,NodeFilter.SHOW_TEXT);var acc=0;var range=document.createRange();var haveStart=false;var t;while((t=walker.nextNode())){var next=acc+t.length;if(!haveStart&&start<next){range.setStart(t,start-acc);haveStart=true;}if(haveStart&&end<=next){range.setEnd(t,end-acc);return range;}acc=next;}return null;}function locateQuote(text,q){var ex=q.exact;if(!ex)return null;var hint=q.startOffset>=0?q.startOffset:0;if(text.slice(hint,hint+ex.length)===ex){return{start:hint,end:hint+ex.length};}var best=-1;var bestScore=-1;var bestDist=Infinity;var scanned=0;for(var idx=text.indexOf(ex);idx!==-1&&++scanned<=1000;idx=text.indexOf(ex,idx+1)){var before=text.slice(Math.max(0,idx-CONTEXT_LEN),idx);var after=text.slice(idx+ex.length,idx+ex.length+CONTEXT_LEN);var sc=0;for(var i=1;i<=q.prefix.length&&i<=before.length;i++){if(q.prefix[q.prefix.length-i]!==before[before.length-i])break;sc++;}for(var j=0;j<q.suffix.length&&j<after.length;j++){if(q.suffix[j]!==after[j])break;sc++;}var dist=Math.abs(idx-hint);if(sc>bestScore||(sc===bestScore&&dist<bestDist)){best=idx;bestScore=sc;bestDist=dist;}}return best===-1?null:{start:best,end:best+ex.length};}function collectLineRects(range,cap){var out=[];var rects=range.getClientRects();for(var i=0;i<rects.length&&out.length<cap;i++){var r=rects[i];if(r.width>0&&r.height>0){out.push(scaledBox(r));}}return out;}function reportTextSel(full,alt){if(!port)return;var sel=window.getSelection();var r=sel&&!sel.isCollapsed&&sel.rangeCount>0?sel.getRangeAt(0):null;if(!r||!document.body||!document.body.contains(r.commonAncestorContainer)){if(hasTextSel){hasTextSel=false;port.postMessage({type:"textClear"});}return;}hasTextSel=true;var br=r.getBoundingClientRect();var msg={type:"textCapture",rect:scaledBox(br),lineRects:collectLineRects(r,80),};if(full){var live=document.body.textContent||"";var so=textOffset(r.startContainer,r.startOffset);var eo=textOffset(r.endContainer,r.endOffset);if(so<0||eo<0||eo<=so){hasTextSel=false;port.postMessage({type:"textClear"});return;}var capped=Math.min(eo,so+EXACT_CAP);if(capped<eo){var hc=live.charCodeAt(capped-1);if(hc>=0xd800&&hc<=0xdbff)capped--;}if(capped<=so){port.postMessage(msg);return;}var pStart=Math.max(0,so-CONTEXT_LEN);var pc=live.charCodeAt(pStart);if(pc>=0xdc00&&pc<=0xdfff)pStart++;var sEnd=Math.min(live.length,capped+CONTEXT_LEN);if(sEnd<live.length){var sc=live.charCodeAt(sEnd-1);if(sc>=0xd800&&sc<=0xdbff)sEnd--;}msg.exact=live.slice(so,capped);msg.prefix=live.slice(pStart,so);msg.suffix=live.slice(capped,sEnd);msg.startOffset=so;msg.endOffset=capped;msg.alt=alt===true;}port.postMessage(msg);}function clearSelection(){if(selected){selected.classList.remove(SEL_CLASS);selected=null;}}var cursorPending=false;var cursorX=-1;var cursorY=-1;function flushCursor(){cursorPending=false;if(!port)return;var hover=null;if(hoverEl&&hoverEl.nodeType===1&&hoverEl!==document.body&&hoverEl!==document.documentElement){var r=hoverEl.getBoundingClientRect();if(r.width>0||r.height>0){hover=scaledBox(r);}}port.postMessage({type:"cursor",x:scaled(cursorX),y:scaled(cursorY),hover:hover});}function scheduleCursor(){if(!cursorPending){cursorPending=true;requestAnimationFrame(flushCursor);}}function isField(t){return!!t&&(t.isContentEditable===true||t.tagName==="INPUT"||t.tagName==="TEXTAREA"||t.tagName==="SELECT");}function aims(ev){return altLive&&!mode&&!overField&&ev.altKey&&!ev.ctrlKey&&!ev.metaKey&&!ev.shiftKey&&!document.pointerLockElement&&!document.fullscreenElement;}function setAiming(on){if(on===aiming)return;aiming=on;document.documentElement.toggleAttribute("data-cwhr-aim",on);if(!on&&!mode)hideHover();}function deepTarget(ev){return ev.composedPath?ev.composedPath()[0]:ev.target;}function onAltKey(ev){if(altPress)return;setAiming(!!pointerEl&&aims(ev));if(aiming){hoverEl=pointerEl;cursorX=cursorY=0;scheduleCursor();}}function onMouseDown(ev){overField=isField(deepTarget(ev));altPress=ev.button===0&&aims(ev);if(!altPress)return;window.focus();var s=window.getSelection();if(s&&!s.containsNode(ev.target,true))s.removeAllRanges();}function onMouseMove(ev){pointerEl=ev.target;if(!(ev.buttons&1)){altPress=false;overField=isField(deepTarget(ev));setAiming(aims(ev));}if(!(mode||aiming)||!port)return;var de=document.documentElement;if(ev.clientX>=de.clientWidth||ev.clientY>=de.clientHeight){cursorX=-1;cursorY=-1;hoverEl=null;scheduleCursor();return;}cursorX=ev.clientX;cursorY=ev.clientY;hoverEl=ev.target;scheduleCursor();}function hideHover(){cursorX=-1;cursorY=-1;hoverEl=null;scheduleCursor();}function onMouseLeave(){pointerEl=null;setAiming(false);if(mode&&port)hideHover();}function onClick(ev){if(!port)return;var alt=altPress&&!mode&&ev.detail>0;altPress=false;if(!mode&&!alt){var s=window.getSelection();if(!s||s.isCollapsed)port.postMessage({type:"clickAway"});return;}ev.preventDefault();ev.stopImmediatePropagation();if(alt&&tookWords)return;var el=ev.target;if(!el||el.nodeType!==1||el===document.documentElement)return;if(el===document.body&&el.firstElementChild){}clearSelection();selected=el;el.classList.add(SEL_CLASS);var rect=el.getBoundingClientRect();var pinX=rect.width>0?(ev.clientX-rect.left)/ rect.width:0.5;var pinY=rect.height>0?(ev.clientY-rect.top)/ rect.height:0.5;port.postMessage({type:"capture",selector:selectorFor(el).slice(0,1000),textHint:visibleText(el).slice(0,300),descriptor:descriptorFor(el),pinX:Math.min(1,Math.max(0,pinX)),pinY:Math.min(1,Math.max(0,pinY)),clientX:scaled(ev.clientX),clientY:scaled(ev.clientY),rectLeft:scaled(rect.left),rectTop:scaled(rect.top),alt:alt,});}var keyEl=null;var keyAt=-1;function collectBlocks(el,out){for(var c=el.firstElementChild;c&&out.length<2000;c=c.nextElementSibling){var drawn=c.getClientRects().length>0;var own=/^(tr|img|svg|canvas|video|iframe|input|select|textarea|button|pre)$/i.test(c.tagName);for(var n=c.firstChild;n&&!own;n=n.nextSibling)own=n.nodeType===3&&/\S/.test(n.data);if(drawn&&own)out.push(c);var inner=!own||c.querySelector("p,h1,h2,h3,h4,h5,h6,li")?c:null;if(inner&&(drawn||getComputedStyle(c).display==="contents"))collectBlocks(inner,out);}return out;}function step(by){if(!mode||by===null)return onMouseLeave();var blocks=collectBlocks(document.body,[]);var i=blocks.indexOf(keyEl);if(i<0&&keyEl)i=keyAt;if(i<0)i=blocks.findIndex(function(b){return b.getBoundingClientRect().top>=0;});else i+=by;i=Math.max(0,Math.min(blocks.length-1,i));keyEl=hoverEl=blocks[i]||null;keyAt=i;if(!keyEl)return;keyEl.scrollIntoView({block:"nearest",inline:"nearest",behavior:"instant"});cursorX=cursorY=0;scheduleCursor();var tag=keyEl.tagName.toLowerCase();var label=keyEl.getAttribute("aria-label");var drawn=tag==="svg"||tag==="canvas"||keyEl.getAttribute("role")==="img";var text=(drawn&&label)||visibleText(keyEl)||keyEl.getAttribute("alt")||label||"";port.postMessage({type:"block",text:text.slice(0,300),tag:tag,index:i,count:blocks.length});}function pick(){if(!mode||!keyEl||!keyEl.isConnected)return;var r=keyEl.getBoundingClientRect();var nothing=function(){};onClick({target:keyEl,clientX:Math.max(0,r.left)+Math.min(12,r.width/ 2),clientY:Math.max(0,r.top)+Math.min(12,r.height/ 2),preventDefault:nothing,stopImmediatePropagation:nothing,});}function reportRects(){rafPending=false;if(!port)return;if(selected){var sr=scaledBox(selected.getBoundingClientRect());port.postMessage({type:"selRect",left:sr.x,top:sr.y,w:sr.w,h:sr.h,found:(sr.w>0||sr.h>0)&&document.documentElement.contains(selected),});}var rects=[];for(var i=0;i<pins.length;i++){var p=pins[i];var el=null;try{el=document.querySelector(p.selector);}catch(e){el=null;}if(!el){rects.push({id:p.id,x:0,y:0,found:false});continue;}var r=el.getBoundingClientRect();if(r.width===0&&r.height===0){rects.push({id:p.id,x:0,y:0,found:false});continue;}rects.push({id:p.id,x:scaled(r.left+p.pinX*r.width),y:scaled(r.top+p.pinY*r.height),found:true,});}var quoteRects=[];if(quotes.length>0){var live=null;for(var qi=0;qi<quotes.length;qi++){var q=quotes[qi];var qr=quoteRanges[q.id];if(qr===undefined){if(live===null){live=(document.body&&document.body.textContent)||"";}var loc=locateQuote(live,q);qr=(loc&&rangeForOffsets(loc.start,loc.end))||null;quoteRanges[q.id]=qr;}var qlr=qr?collectLineRects(qr,80):[];quoteRects.push(qlr.length>0?{id:q.id,found:true,lineRects:qlr}:{id:q.id,found:false,lineRects:[]});}}if(revealId!==null&&!revealed&&reveal())return reportRects();sentScrollY=window.scrollY||0;port.postMessage({type:"rects",rects:rects,quoteRects:quoteRects,scrollY:sentScrollY,reveal:revealId,});}var revealId=null;var revealed=false;function endReveal(){revealId=null;}function revealAgain(){revealed=false;scheduleRects();}function reveal(){var pin=pins.find(function(p){return p.id===revealId;});var range=quoteRanges[revealId];var el=null;try{el=pin?document.querySelector(pin.selector):range&&range.startContainer.parentElement;}catch(e){return;}if(!el||(pin?el:range).getBoundingClientRect().height===0)return;revealed=true;function spot(){var r=(pin?el:range).getBoundingClientRect();return{x:r.left+(pin?pin.pinX*r.width:1),y:r.top+(pin?pin.pinY*r.height:1),};}var at=spot();if(el.contains(document.elementFromPoint(at.x,at.y)))return;function centre(scroller,style,r){var p=spot();var locked=/hidden|clip/;var movesX=!locked.test(style.overflowX)&&(p.x<r.left||p.x>r.right);scroller.scrollBy({left:movesX?p.x-(r.left+r.right)/ 2:0,top:locked.test(style.overflowY)?0:p.y-(r.top+r.bottom)/ 2,behavior:"instant",});}var root=document.documentElement;for(var box=el;box!==root;box=box.parentElement){var own=getComputedStyle(box);if(box!==el||!pin)centre(box,own,box.getBoundingClientRect());if(own.position==="fixed")return true;}var page=getComputedStyle(root).overflow==="visible"?document.body:root;centre(window,getComputedStyle(page),new DOMRect(0,0,window.innerWidth,window.innerHeight));return true;}function scheduleRects(){if(rafPending)return;rafPending=true;var done=false;function run(){if(done)return;done=true;reportRects();}requestAnimationFrame(run);setTimeout(run,150);}var sentScrollY=0;function scheduleAnchoredRects(){if(selected||pins.length>0||quotes.length>0)scheduleRects();}function setMode(on){mode=!!on;setAiming(false);document.documentElement.toggleAttribute("data-cwhr-mode",mode);if(!mode){hoverEl=keyEl=null;if(altLive)hideHover();clearSelection();}}function setComposing(open){document.documentElement.toggleAttribute("data-cwhr-composing",!!open);}function onPortMessage(ev){var data=ev.data;if(!data)return;if(data.type==="mode")setMode(data.on);else if(data.type==="composing")setComposing(data.open);else if(data.type==="chordLive")chordLive=!!data.on;else if(data.type==="alt"){altLive=!!data.on;altText=!!data.text;setAiming(false);}else if(data.type==="step")step(data.by);else if(data.type==="pick")pick();else if(data.type==="reveal"){revealId=data.id;revealed=false;reportRects();}else if(data.type==="pins"){pins=Array.isArray(data.pins)?data.pins:[];scheduleRects();}else if(data.type==="quotes"){quotes=Array.isArray(data.quotes)?data.quotes:[];quoteRanges=Object.create(null);scheduleRects();}else if(data.type==="clearSelection"){clearSelection();}else if(data.type==="clearTextSel"){var ts=window.getSelection();if(ts)ts.removeAllRanges();if(hasTextSel)port.postMessage({type:"textClear"});hasTextSel=false;}else if(data.type==="restoreScroll"){var ry=Number(data.y);if(isFinite(ry)&&ry>0){window.scrollTo(0,ry);window.addEventListener("load",function(){window.scrollTo(0,ry);});}}}function start(){injectStyle();var channel=new _MessageChannel();port=channel.port1;port.onmessage=onPortMessage;_topPost({type:READY_TYPE,token:"3a613a7c-1f57-4248-857c-f9af4399505d"},"*",[channel.port2]);document.addEventListener("mousemove",onMouseMove,true);document.documentElement.addEventListener("mouseleave",onMouseLeave);document.addEventListener("click",onClick,true);function onSelCommit(){reportTextSel(true);}document.addEventListener("mousedown",onMouseDown,true);document.addEventListener("mouseup",function(){var s=window.getSelection();tookWords=altPress&&altText&&!!s&&/\S/.test(s.toString());reportTextSel(true,tookWords);},true);document.addEventListener("dragstart",function(ev){if(altPress)ev.preventDefault();},true);document.addEventListener("keyup",onSelCommit,true);document.addEventListener("keyup",onAltKey,true);document.addEventListener("keydown",onAltKey,true);window.addEventListener("blur",function(){setAiming(false);});document.addEventListener("selectionchange",function(){var s=window.getSelection();if(hasTextSel&&(!s||s.isCollapsed))reportTextSel(false);});document.addEventListener("keydown",function(ev){if(ev.key==="Escape"&&port)port.postMessage({type:"dismiss"});if(chordLive&&port&&ev.altKey){var editable=isField(deepTarget(ev));if(!editable&&ev.code==="KeyC"&&!ev.metaKey&&!ev.ctrlKey&&!ev.shiftKey)ev.preventDefault();if(!ev.repeat){port.postMessage({type:"chord",key:ev.key,code:ev.code,meta:ev.metaKey,ctrl:ev.ctrlKey,shift:ev.shiftKey,composing:ev.isComposing===true,editable:editable,});}}},true);var textSelPending=false;function scheduleTextSel(){if(textSelPending)return;textSelPending=true;requestAnimationFrame(function(){textSelPending=false;reportTextSel(false);});}function onLayoutChange(){scheduleRects();if((mode||aiming)&&hoverEl)scheduleCursor();if(hasTextSel)scheduleTextSel();}window.addEventListener("scroll",onLayoutChange,true);window.addEventListener("resize",onLayoutChange);window.addEventListener("resize",revealAgain);window.addEventListener("load",revealAgain);["wheel","pointerdown","mousedown","keydown"].forEach(function(type){window.addEventListener(type,endReveal,{capture:true,passive:true});});var observer=new MutationObserver(function(){quoteRanges=Object.create(null);scheduleAnchoredRects();if(hasTextSel)scheduleTextSel();});function observe(){if(document.body)observer.observe(document.body,{childList:true,subtree:true});}if(document.body)observe();else document.addEventListener("DOMContentLoaded",observe);setInterval(function(){if((window.scrollY||0)!==sentScrollY)scheduleRects();else scheduleAnchoredRects();},2000);}if(document.readyState==="loading"){document.addEventListener("DOMContentLoaded",start);}else{start();}})();
+</script><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>SMGFFL League History</title>
+<style>
+:root{--bg:#f4f7fb;--card:#fff;--ink:#1d2b3a;--mut:#6b7a8c;--g:#1f7a4d;--o:#e8833a;--n:#243b5a;--line:#e3e9f1}
+*{box-sizing:border-box}body{margin:0;background:linear-gradient(180deg,#e9f3ee,var(--bg) 260px);color:var(--ink);font:14px/1.45 system-ui,Segoe UI,Roboto,sans-serif}
+header{display:flex;align-items:center;gap:14px;padding:20px 28px;background:linear-gradient(100deg,var(--g),#2f9e6a 60%,#7cc49a);color:#fff;border-bottom:5px solid var(--o)}
+.hb{margin-left:auto;display:flex;gap:10px;align-items:center;flex-wrap:wrap}.hbtn{background:#fff;color:var(--g);border:0;border-radius:8px;padding:9px 14px;cursor:pointer;font:inherit;font-weight:700;box-shadow:0 2px 6px #0003}.hbtn:hover{background:#fff3e6;color:var(--o)}#toast{font-size:12px;max-width:260px;text-align:right}header h1{margin:0;font-size:24px}header small{opacity:.9}
+nav{display:flex;flex-wrap:wrap;gap:6px;padding:12px 28px;background:#fff;border-bottom:1px solid var(--line);position:sticky;top:0;z-index:5}
+nav button{border:1px solid var(--line);background:#f7faf9;border-radius:20px;padding:7px 13px;cursor:pointer;font:inherit;color:var(--n)}
+nav button.on{background:var(--g);color:#fff;border-color:var(--g)}
+main{padding:22px 28px;max-width:1400px;margin:auto}
+.card{background:var(--card);border-radius:14px;box-shadow:0 2px 10px #1d2b3a14;padding:18px;margin-bottom:18px;overflow:auto}
+h2{margin:0 0 10px;color:var(--n)}h3{margin:14px 0 6px;color:var(--g)}
+.note{background:#fff7ee;border-left:4px solid var(--o);padding:10px 14px;border-radius:8px;margin:0 0 14px;color:#5b4630}
+table{border-collapse:collapse;width:100%}th,td{padding:6px 10px;border-bottom:1px solid var(--line);text-align:center;white-space:nowrap}
+table:not(.ns) th:not(:first-child),table.mx:not(.ns) th{cursor:pointer;user-select:none}table:not(.ns) th:hover{background:#dcebe3}th[data-dir="1"]::after{content:' ▲';color:var(--o)}th[data-dir="-1"]::after{content:' ▼';color:var(--o)}th{background:#eef5f1;color:var(--n);position:sticky;top:0}td:nth-child(2),th:nth-child(2){text-align:left}
+.mx td:first-child,.mx th:first-child{text-align:left;font-weight:600;position:sticky;left:0;background:#fff}
+.mx td{font-size:12.5px}.sub{color:var(--mut);font-size:12px}
+.g2{display:grid;grid-template-columns:repeat(auto-fit,minmax(380px,1fr));gap:18px}
+.kpis{display:flex;gap:12px;flex-wrap:wrap;margin-bottom:18px}.kpi{flex:1;min-width:140px;background:#fff;border-radius:14px;padding:14px;box-shadow:0 2px 10px #1d2b3a14;border-top:4px solid var(--o)}
+.kpi b{font-size:24px;display:block;color:var(--g)}
+button.act{background:var(--o);color:#fff;border:0;border-radius:8px;padding:9px 16px;cursor:pointer;font:inherit;font-weight:600}
+textarea{width:100%;min-height:90px;font:12px monospace;border:1px solid var(--line);border-radius:8px;padding:8px}
+.pos{color:#1f7a4d;font-weight:600}.neg{color:#c0392b;font-weight:600}
+</style><style>.__cwhr-sel{outline:1px solid hsl(40 70% 40%) !important;outline-offset:0;}html[data-cwhr-mode]:not(#__cwhr_),html[data-cwhr-mode] :not(#__cwhr_){cursor:url("data:image/svg+xml,%3Csvg%20xmlns%3D'http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg'%20width%3D'24'%20height%3D'24'%20viewBox%3D'0%200%2024%2024'%3E%3Cpath%20d%3D'M12%20.5h0A11.5%2011.5%200%200%201%2023.5%2012v0A11.5%2011.5%200%200%201%2012%2023.5H2.5a2%202%200%200%201-2-2V12A11.5%2011.5%200%200%201%2012%20.5Z'%20fill%3D'%23fff'%20stroke%3D'rgba(0%2C0%2C0%2C0.22)'%20stroke-width%3D'1'%2F%3E%3C%2Fsvg%3E") 1 23, url("data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABgAAAAYCAYAAADgdz34AAACjklEQVR4AbRWS2gaURR9TGpiFTUEWpKQkA+EruqizWcRSBRT/G8KKpXiyo0ra1fVNiDFLmypFUo3iht/iO4Uay1FGwtFECl1p6KWLly4CGqrSMTY+wRFQ7WhGYd7Zu697845b+7M8B6BJh+UxcXFG3a7XeTxeHQAC+C12+1+ZLPZhHgMbp8FjLWxAkaj8U48Hg8lEomfIpEoLBaLLTKZTAd4LJFI3kD8HsZ+xGKxoMFgYI9T+JvAtUAg8FylUn3hcDj8ra0t6vLyMmKxWIhCofSAfZyDMRqXy+Wr1eqvPp/vKYjMAEZsRMDpdN6MRCKf+Xz+8cbGBm2kckIAtXShUGgKh8Mnfr9/Ybh0IKDT6a4vLS19EggE+wwGY7jmUj6TyUTQyv35+fmP0MbBexkISKVS+97e3u1LsU0oAo67Go3G1i/pCZjN5t3Nzc0H/zPzPlH/ip8EWvbQYrHs4hwWmN3e3n62traGfZy7MtbX12fYbPYTIKIQOzs7C6urq/cgINVWVlaO4EtjEXq9nken06mksgMZtJthtVp5xNzcHBsEIEWu0Wg0RKVS2USz2WTigFx6hPCkMTfRarXgB6WQzd/j63Q6bdK+nB7j0KnRaCCCIMpTE4D2oEql8m1qAvV6/VSr1U5PIJvN+qFjv6fyBIVC4ZfD4XgJAmekC9RqNZROp1+FQqESCCDSBWCVO1EoFC8wOQZpAnjm0Wj0O/xX94H4HNAzotvtNnreFU6lUgllMplAMpnclcvlp8NURC6Xi8BLGc5N9NvtNqpWq6hcLqN8Pn8OLUkAMe/g4EAOG4WzizcTJpPpA6zFIpfL9Ra2I45/IRgM2lKp1LtisXjs9XpvHR4eHimVythF4n78BwAA//8r8OPFAAAABklEQVQDAPCY8Oae0TJxAAAAAElFTkSuQmCC") 1 23, default !important;}html[data-cwhr-mode][data-cwhr-composing]:not(#__cwhr_),html[data-cwhr-mode][data-cwhr-composing] :not(#__cwhr_){cursor:default !important;}html[data-cwhr-aim]:not(#__cwhr_),html[data-cwhr-aim] :not(#__cwhr_){cursor:url("data:image/svg+xml,%3Csvg%20xmlns%3D'http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg'%20width%3D'24'%20height%3D'24'%20viewBox%3D'0%200%2024%2024'%3E%3Cpath%20d%3D'M12%20.5h0A11.5%2011.5%200%200%201%2023.5%2012v0A11.5%2011.5%200%200%201%2012%2023.5H2.5a2%202%200%200%201-2-2V12A11.5%2011.5%200%200%201%2012%20.5Z'%20fill%3D'%23fff'%20stroke%3D'rgba(0%2C0%2C0%2C0.22)'%20stroke-width%3D'1'%2F%3E%3C%2Fsvg%3E") 1 23, url("data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABgAAAAYCAYAAADgdz34AAACjklEQVR4AbRWS2gaURR9TGpiFTUEWpKQkA+EruqizWcRSBRT/G8KKpXiyo0ra1fVNiDFLmypFUo3iht/iO4Uay1FGwtFECl1p6KWLly4CGqrSMTY+wRFQ7WhGYd7Zu697845b+7M8B6BJh+UxcXFG3a7XeTxeHQAC+C12+1+ZLPZhHgMbp8FjLWxAkaj8U48Hg8lEomfIpEoLBaLLTKZTAd4LJFI3kD8HsZ+xGKxoMFgYI9T+JvAtUAg8FylUn3hcDj8ra0t6vLyMmKxWIhCofSAfZyDMRqXy+Wr1eqvPp/vKYjMAEZsRMDpdN6MRCKf+Xz+8cbGBm2kckIAtXShUGgKh8Mnfr9/Ybh0IKDT6a4vLS19EggE+wwGY7jmUj6TyUTQyv35+fmP0MbBexkISKVS+97e3u1LsU0oAo67Go3G1i/pCZjN5t3Nzc0H/zPzPlH/ip8EWvbQYrHs4hwWmN3e3n62traGfZy7MtbX12fYbPYTIKIQOzs7C6urq/cgINVWVlaO4EtjEXq9nken06mksgMZtJthtVp5xNzcHBsEIEWu0Wg0RKVS2USz2WTigFx6hPCkMTfRarXgB6WQzd/j63Q6bdK+nB7j0KnRaCCCIMpTE4D2oEql8m1qAvV6/VSr1U5PIJvN+qFjv6fyBIVC4ZfD4XgJAmekC9RqNZROp1+FQqESCCDSBWCVO1EoFC8wOQZpAnjm0Wj0O/xX94H4HNAzotvtNnreFU6lUgllMplAMpnclcvlp8NURC6Xi8BLGc5N9NvtNqpWq6hcLqN8Pn8OLUkAMe/g4EAOG4WzizcTJpPpA6zFIpfL9Ra2I45/IRgM2lKp1LtisXjs9XpvHR4eHimVythF4n78BwAA//8r8OPFAAAABklEQVQDAPCY8Oae0TJxAAAAAElFTkSuQmCC") 1 23, default !important;}</style></head><body id="artifacts-component-root-html">
+<header><svg width="46" height="46" viewBox="0 0 64 64"><ellipse cx="32" cy="32" rx="28" ry="17" transform="rotate(-30 32 32)" fill="#8b4a1e" stroke="#fff" stroke-width="3"></ellipse><path d="M22 40l20-16M27 28l9 8M31 25l9 8M24 35l9 8" stroke="#fff" stroke-width="2.4" stroke-linecap="round"></path></svg>
+<div><h1>SMGFFL League History</h1><small id="sub">ESPN Fantasy Football · 2008–2025 · 18 seasons</small></div><div class="hb"><span id="toast"></span><label class="hbtn">📥 Import JSON<input type="file" id="fi" multiple="" accept=".json,application/json" hidden=""></label><button class="hbtn" onclick="save()">💾 Download Dashboard</button></div></header>
+<nav id="nav"></nav><main id="app"></main>
+<script id="db" type="application/json">{"s":{"2008":{"m":{"{3352828D-55B1-4CE0-A69D-A2C3FC157D5E}":"Timothy Wilinsky","{3D005716-4B9A-421A-B82B-D38CF7E9FE1E}":"Jake Mangels","{52E23E70-B6F3-40DB-9495-AC849CB55293}":"Thomas Trembulak","{7C0061C6-C08A-4F46-8D8B-A603F36B263A}":"Justin Barnes","{86A17ECD-883B-11D0-9DDB-00A0C9110FEE}":"James Rafel","{A96C3474-23FF-4B18-B4D1-EB0D8221D40F}":"Cory Roadarmel","{AA84C5C6-4DD4-460E-BF25-19B5645223CF}":"nick orphan","{BC2E275A-5611-418E-B033-890CC868E007}":"Ted Haines","{D4797238-2F25-4B13-801F-1F1315072CF0}":"Nick Lapchak","{FE993B5E-F7B1-4404-8D83-94718541728C}":"Jarrod Kline"},"t":{"1":{"o":"{3D005716-4B9A-421A-B82B-D38CF7E9FE1E}","n":"No Remorse","f":2},"2":{"o":"{7C0061C6-C08A-4F46-8D8B-A603F36B263A}","n":"The Pain Train","f":9},"3":{"o":"{FE993B5E-F7B1-4404-8D83-94718541728C}","n":"Mo Betta","f":1},"4":{"o":"{3352828D-55B1-4CE0-A69D-A2C3FC157D5E}","n":"Kill 'Em All","f":4},"5":{"o":"{A96C3474-23FF-4B18-B4D1-EB0D8221D40F}","n":"Cap'n Crunch","f":5},"6":{"o":"{D4797238-2F25-4B13-801F-1F1315072CF0}","n":"Can of Whoop A$$","f":7},"7":{"o":"{AA84C5C6-4DD4-460E-BF25-19B5645223CF}","n":"The Mighty Orphans","f":6},"8":{"o":"{BC2E275A-5611-418E-B033-890CC868E007}","n":"Barack's Boomtwn Bombers","f":10},"9":{"o":"{86A17ECD-883B-11D0-9DDB-00A0C9110FEE}","n":"Fighting Amish","f":3},"10":{"o":"{52E23E70-B6F3-40DB-9495-AC849CB55293}","n":"Honky Tonks","f":8}},"g":[[1,1,51,2,56.1,0],[1,3,82.6,4,93.7,0],[1,5,119.6,6,83.4,0],[1,7,71.9,8,103.3,0],[1,9,97.3,10,75.8,0],[2,3,64.1,1,110.9,0],[2,7,117,5,115.8,0],[2,9,98.9,2,74.7,0],[2,6,86.7,4,88.4,0],[2,10,42.4,8,104.7,0],[3,1,56.4,4,107.8,0],[3,5,108.8,8,64.2,0],[3,3,89.6,9,94.8,0],[3,2,89.3,7,70.8,0],[3,6,99.5,10,59.9,0],[4,5,77.5,1,98.6,0],[4,9,91.3,4,65.2,0],[4,10,82.6,7,89.7,0],[4,8,70.1,3,87,0],[4,6,114.5,2,75.7,0],[5,1,87.3,6,78.2,0],[5,8,79.9,9,127.4,0],[5,4,79.7,7,69.4,0],[5,3,69,5,72.7,0],[5,2,81.8,10,88.1,0],[6,7,50.9,1,62.5,0],[6,9,68.8,6,94.2,0],[6,10,72.3,3,102.5,0],[6,8,67.9,4,69.3,0],[6,5,138.5,2,78.7,0],[7,1,91.3,8,87.9,0],[7,6,63,7,102.2,0],[7,2,81.5,3,111.6,0],[7,5,71.1,9,91.7,0],[7,4,94.4,10,71.6,0],[8,9,80.6,1,100.6,0],[8,7,96.3,3,81.3,0],[8,8,62.5,6,109.3,0],[8,4,117,2,80.9,0],[8,10,57.5,5,60.5,0],[9,1,96.3,10,53.4,0],[9,7,64.5,9,91.9,0],[9,3,114.1,6,43.6,0],[9,2,82.5,8,62,0],[9,4,81.8,5,64.8,0],[10,2,62.2,1,111.9,0],[10,4,97.5,3,130.7,0],[10,6,73.8,5,57.2,0],[10,8,43.4,7,62.5,0],[10,10,95.7,9,96.2,0],[11,1,90.7,3,88.5,0],[11,5,101.7,7,78.5,0],[11,2,67.2,9,96.1,0],[11,4,86.5,6,83.8,0],[11,8,41.8,10,64.2,0],[12,4,80.2,1,74,0],[12,8,102.6,5,98.1,0],[12,9,85.8,3,81.3,0],[12,7,100.5,2,67.3,0],[12,10,106.9,6,94.9,0],[13,1,55.7,5,73.6,0],[13,4,81.1,9,91.4,0],[13,7,54.3,10,84,0],[13,3,140.6,8,76.2,0],[13,2,143.7,6,92.3,0],[14,5,64.3,3,114.9,1],[14,1,69.6,7,48.3,1],[14,6,118.9,8,41.6,1],[14,10,85,2,116.8,1],[15,9,88.8,3,110,1],[15,4,66.1,1,71.9,1],[15,6,100.9,2,82.5,1],[15,10,57.8,8,50.9,1],[16,1,77.4,3,83.2,1],[16,9,111.6,4,100.4,1],[16,5,97.1,7,71.1,1],[16,6,104.1,10,92.1,1],[16,2,84.9,8,75.8,1]]},"2009":{"m":{"{3352828D-55B1-4CE0-A69D-A2C3FC157D5E}":"Timothy Wilinsky","{3D005716-4B9A-421A-B82B-D38CF7E9FE1E}":"Jake Mangels","{52E23E70-B6F3-40DB-9495-AC849CB55293}":"Thomas Trembulak","{5BA145A7-ECDF-483F-80DE-9BA630BDDBD1}":"Michael Powlus","{7C0061C6-C08A-4F46-8D8B-A603F36B263A}":"Justin Barnes","{86A17ECD-883B-11D0-9DDB-00A0C9110FEE}":"James Rafel","{A96C3474-23FF-4B18-B4D1-EB0D8221D40F}":"Cory Roadarmel","{AA84C5C6-4DD4-460E-BF25-19B5645223CF}":"nick orphan","{BC2E275A-5611-418E-B033-890CC868E007}":"Ted Haines","{FE993B5E-F7B1-4404-8D83-94718541728C}":"Jarrod Kline"},"t":{"1":{"o":"{3D005716-4B9A-421A-B82B-D38CF7E9FE1E}","n":"No Remorse","f":1},"2":{"o":"{7C0061C6-C08A-4F46-8D8B-A603F36B263A}","n":"The Pain Train","f":9},"3":{"o":"{FE993B5E-F7B1-4404-8D83-94718541728C}","n":"Mo Betta","f":3},"4":{"o":"{3352828D-55B1-4CE0-A69D-A2C3FC157D5E}","n":"Kill 'Em All","f":5},"5":{"o":"{A96C3474-23FF-4B18-B4D1-EB0D8221D40F}","n":"Cap'n Crunch","f":2},"6":{"o":"{5BA145A7-ECDF-483F-80DE-9BA630BDDBD1}","n":"Unnecessary  Roughness","f":8},"7":{"o":"{AA84C5C6-4DD4-460E-BF25-19B5645223CF}","n":"The Mighty Orphans","f":10},"8":{"o":"{BC2E275A-5611-418E-B033-890CC868E007}","n":"BigBensTV RepairEmporium","f":6},"9":{"o":"{86A17ECD-883B-11D0-9DDB-00A0C9110FEE}","n":"Fighting Amish","f":4},"10":{"o":"{52E23E70-B6F3-40DB-9495-AC849CB55293}","n":"Honky Tonks","f":7}},"g":[[1,1,76.7,2,53.8,0],[1,3,109.6,4,82.8,0],[1,5,120.8,6,79.4,0],[1,7,108,8,72.4,0],[1,9,115.2,10,81.8,0],[2,3,106.2,1,143.2,0],[2,7,55,5,82.7,0],[2,9,97.8,2,103.9,0],[2,6,77.8,4,132.7,0],[2,10,44.3,8,63.4,0],[3,1,64.2,4,121.1,0],[3,5,63.1,8,77.9,0],[3,3,83.6,9,66.3,0],[3,2,90.7,7,70.6,0],[3,6,102.7,10,100.6,0],[4,5,82.5,1,74.6,0],[4,9,67.5,4,72.3,0],[4,10,71.3,7,71.4,0],[4,8,80.1,3,79,0],[4,6,79.5,2,104.1,0],[5,1,75.6,6,61.4,0],[5,8,111.5,9,87.6,0],[5,4,67.4,7,92.4,0],[5,3,70.6,5,63.8,0],[5,2,103.4,10,63.6,0],[6,7,96.8,1,97,0],[6,9,98.4,6,83.7,0],[6,10,99.7,3,103.3,0],[6,8,91.3,4,98.8,0],[6,5,144.1,2,99.7,0],[7,1,90.6,8,78.2,0],[7,6,97.2,7,98.1,0],[7,2,78.3,3,115.1,0],[7,5,98.5,9,119.3,0],[7,4,100.7,10,96.7,0],[8,9,56.5,1,104.2,0],[8,7,94.2,3,101.9,0],[8,8,76.4,6,70.7,0],[8,4,125.3,2,80,0],[8,10,80.7,5,90.1,0],[9,1,94.3,10,75.3,0],[9,7,69.8,9,111.8,0],[9,3,63.9,6,93.3,0],[9,2,102.5,8,84.4,0],[9,4,72,5,76,0],[10,2,53.7,1,94.5,0],[10,4,128.9,3,95.4,0],[10,6,83.7,5,87.4,0],[10,8,100.3,7,86.3,0],[10,10,90.8,9,68.5,0],[11,1,86.1,3,80.1,0],[11,5,85.1,7,85,0],[11,2,117.6,9,108.3,0],[11,4,86.3,6,100.5,0],[11,8,112.6,10,106.4,0],[12,4,98.9,1,111.5,0],[12,8,40.9,5,76.3,0],[12,9,108.8,3,92.7,0],[12,7,77.8,2,72.2,0],[12,10,104.1,6,67.4,0],[13,1,72.3,5,74.7,0],[13,4,82.3,9,87.5,0],[13,7,72.3,10,116.6,0],[13,3,106.3,8,75.2,0],[13,2,90.4,6,129,0],[14,3,90.2,8,43,1],[14,4,100.1,9,111.8,1],[14,2,92.5,10,93.5,1],[14,7,72.6,6,89.6,1],[15,9,88.7,1,89.4,1],[15,3,90.1,5,91.3,1],[15,4,97.5,8,74.8,1],[15,2,78.6,6,100.2,1],[15,7,79.7,10,88.7,1],[16,1,115.2,5,105.9,1],[16,3,100.1,9,64.6,1],[16,4,94.3,8,70.6,1],[16,6,65,10,83.2,1],[16,2,108.3,7,51.3,1]]},"2010":{"m":{"{3352828D-55B1-4CE0-A69D-A2C3FC157D5E}":"Timothy Wilinsky","{3D005716-4B9A-421A-B82B-D38CF7E9FE1E}":"Jake Mangels","{436E913A-7758-459F-8A55-3FB561E78E52}":"Ryan Brewington","{52E23E70-B6F3-40DB-9495-AC849CB55293}":"Thomas Trembulak","{7C0061C6-C08A-4F46-8D8B-A603F36B263A}":"Justin Barnes","{86A17ECD-883B-11D0-9DDB-00A0C9110FEE}":"James Rafel","{A96C3474-23FF-4B18-B4D1-EB0D8221D40F}":"Cory Roadarmel","{AA84C5C6-4DD4-460E-BF25-19B5645223CF}":"nick orphan","{BC2E275A-5611-418E-B033-890CC868E007}":"Ted Haines","{FE993B5E-F7B1-4404-8D83-94718541728C}":"Jarrod Kline"},"t":{"1":{"o":"{3D005716-4B9A-421A-B82B-D38CF7E9FE1E}","n":"No Remorse","f":8},"2":{"o":"{7C0061C6-C08A-4F46-8D8B-A603F36B263A}","n":"The Pain Train","f":2},"3":{"o":"{FE993B5E-F7B1-4404-8D83-94718541728C}","n":"Mo Betta","f":5},"4":{"o":"{3352828D-55B1-4CE0-A69D-A2C3FC157D5E}","n":"Kill 'Em All","f":3},"5":{"o":"{A96C3474-23FF-4B18-B4D1-EB0D8221D40F}","n":"Cap'n Crunch","f":7},"6":{"o":"{436E913A-7758-459F-8A55-3FB561E78E52}","n":"Coal Region Heros","f":4},"7":{"o":"{AA84C5C6-4DD4-460E-BF25-19B5645223CF}","n":"The Mighty Orphans","f":10},"8":{"o":"{BC2E275A-5611-418E-B033-890CC868E007}","n":"Ben's Bathroom  Bangers","f":1},"9":{"o":"{86A17ECD-883B-11D0-9DDB-00A0C9110FEE}","n":"Fighting Amish","f":6},"10":{"o":"{52E23E70-B6F3-40DB-9495-AC849CB55293}","n":"Honky Tonks","f":9}},"g":[[1,1,69.8,2,105.4,0],[1,3,44.6,4,128.1,0],[1,5,73.7,6,85.5,0],[1,7,112.6,8,98.8,0],[1,9,64.2,10,63.4,0],[2,3,78.1,1,100.2,0],[2,7,66.9,5,59.4,0],[2,9,111.4,2,97.4,0],[2,6,92.4,4,127.9,0],[2,10,42.7,8,100.8,0],[3,1,73.2,4,105.5,0],[3,5,75.5,8,90,0],[3,3,90.8,9,78.8,0],[3,2,92.3,7,66.7,0],[3,6,114.7,10,89.3,0],[4,5,56.3,1,71.9,0],[4,9,83.6,4,106.9,0],[4,10,85.5,7,80.4,0],[4,8,98.8,3,47.2,0],[4,6,121.9,2,99.3,0],[5,1,85.8,6,102.2,0],[5,8,67.5,9,105.7,0],[5,4,70.5,7,117.8,0],[5,3,66.7,5,64.3,0],[5,2,123.9,10,64.8,0],[6,7,88.5,1,52.9,0],[6,9,83.5,6,88.9,0],[6,10,87.8,3,56.2,0],[6,8,108.2,4,103.7,0],[6,5,77.3,2,74.6,0],[7,1,75.1,8,68.9,0],[7,6,110.9,7,41.9,0],[7,2,72.6,3,129.4,0],[7,5,64.4,9,108.5,0],[7,4,122.2,10,91.2,0],[8,9,96.2,1,79.6,0],[8,7,66.5,3,68.4,0],[8,8,48.7,6,76.9,0],[8,4,139.5,2,73.3,0],[8,10,76.2,5,82.9,0],[9,1,91.2,10,73.2,0],[9,7,49.4,9,83.1,0],[9,3,109.6,6,107.9,0],[9,2,115.1,8,83.4,0],[9,4,101.7,5,61.3,0],[10,2,103.7,1,89.3,0],[10,4,105.5,3,106.2,0],[10,6,106.3,5,82.8,0],[10,8,104.2,7,76.7,0],[10,10,118.7,9,83,0],[11,1,71.9,3,84,0],[11,5,96.7,7,89.5,0],[11,2,117.2,9,90.8,0],[11,4,119.9,6,109.8,0],[11,8,137.8,10,118.9,0],[12,4,98.5,1,96.3,0],[12,8,88.5,5,78.5,0],[12,9,50.2,3,97.7,0],[12,7,76.6,2,124.6,0],[12,10,81.2,6,71.9,0],[13,1,76.1,5,56.4,0],[13,4,113.1,9,76.5,0],[13,7,76.8,10,54.6,0],[13,3,89.2,8,91.1,0],[13,2,107.5,6,113.5,0],[14,3,78.8,2,82.3,1],[14,8,76.2,9,69.9,1],[14,1,75.1,5,58.4,1],[14,7,75.5,10,56.1,1],[15,4,86.4,2,129.7,1],[15,6,65.6,8,67.3,1],[15,3,81.5,9,108.5,1],[15,1,109,7,72.2,1],[15,10,94,5,102,1],[16,8,130.6,2,103.2,1],[16,4,80.5,6,59.3,1],[16,3,102.1,9,76.2,1],[16,1,74.8,5,91.6,1],[16,7,46.8,10,59.2,1]]},"2011":{"m":{"{3352828D-55B1-4CE0-A69D-A2C3FC157D5E}":"Timothy Wilinsky","{3D005716-4B9A-421A-B82B-D38CF7E9FE1E}":"Jake Mangels","{436E913A-7758-459F-8A55-3FB561E78E52}":"Ryan Brewington","{52E23E70-B6F3-40DB-9495-AC849CB55293}":"Thomas Trembulak","{57FE561F-5231-488D-8668-1B36F59ADC33}":"Paul Spotts","{7C0061C6-C08A-4F46-8D8B-A603F36B263A}":"Justin Barnes","{86A17ECD-883B-11D0-9DDB-00A0C9110FEE}":"James Rafel","{AA84C5C6-4DD4-460E-BF25-19B5645223CF}":"nick orphan","{BC2E275A-5611-418E-B033-890CC868E007}":"Ted Haines","{FE993B5E-F7B1-4404-8D83-94718541728C}":"Jarrod Kline"},"t":{"1":{"o":"{3D005716-4B9A-421A-B82B-D38CF7E9FE1E}","n":"No Remorse","f":3},"2":{"o":"{7C0061C6-C08A-4F46-8D8B-A603F36B263A}","n":"The Pain Train","f":2},"3":{"o":"{FE993B5E-F7B1-4404-8D83-94718541728C}","n":"Mo Betta","f":10},"4":{"o":"{3352828D-55B1-4CE0-A69D-A2C3FC157D5E}","n":"Kill 'Em All","f":5},"5":{"o":"{57FE561F-5231-488D-8668-1B36F59ADC33}","n":"Super Ukes","f":1},"6":{"o":"{436E913A-7758-459F-8A55-3FB561E78E52}","n":"Coal Region Heros","f":9},"7":{"o":"{AA84C5C6-4DD4-460E-BF25-19B5645223CF}","n":"The Mighty Orphans","f":4},"8":{"o":"{BC2E275A-5611-418E-B033-890CC868E007}","n":"Dances Under Influence","f":6},"9":{"o":"{86A17ECD-883B-11D0-9DDB-00A0C9110FEE}","n":"Fighting Amish","f":8},"10":{"o":"{52E23E70-B6F3-40DB-9495-AC849CB55293}","n":"Honky Tonks","f":7}},"g":[[1,1,142.45,2,99.3,0],[1,3,112.8,4,130,0],[1,5,175.05,6,107.5,0],[1,7,147.35,8,102.7,0],[1,9,83.55,10,116.65,0],[2,3,159.5,1,161.9,0],[2,7,146.15,5,140,0],[2,9,136.95,2,140.75,0],[2,6,100,4,126.5,0],[2,10,101.15,8,111,0],[3,1,139.3,4,98.35,0],[3,5,171.9,8,108.3,0],[3,3,122.25,9,115.2,0],[3,2,118.35,7,135.2,0],[3,6,124.2,10,134,0],[4,5,165.35,1,169,0],[4,9,118.25,4,144.7,0],[4,10,119.9,7,134.15,0],[4,8,82.3,3,110.7,0],[4,6,114.25,2,131.75,0],[5,1,127.75,6,115.15,0],[5,8,139.1,9,70.35,0],[5,4,95.4,7,146.4,0],[5,3,129.9,5,97.95,0],[5,2,140.45,10,129,0],[6,7,109.25,1,120.1,0],[6,9,94.35,6,122.5,0],[6,10,94.25,3,90.3,0],[6,8,108.5,4,130.1,0],[6,5,128.35,2,144.85,0],[7,1,100.55,8,145.85,0],[7,6,130.55,7,64.4,0],[7,2,122.95,3,120.65,0],[7,5,128.95,9,67.8,0],[7,4,137.55,10,117.1,0],[8,9,132.15,1,117.8,0],[8,7,115.35,3,113.9,0],[8,8,126.15,6,102.25,0],[8,4,95.35,2,123.55,0],[8,10,116.9,5,140.45,0],[9,1,162.15,10,77.55,0],[9,7,125.55,9,85.25,0],[9,3,99.85,6,185.5,0],[9,2,99.75,8,137.3,0],[9,4,141.05,5,114.9,0],[10,2,109.2,1,105.5,0],[10,4,137.4,3,109.85,0],[10,6,148.05,5,86.55,0],[10,8,121.55,7,112.95,0],[10,10,89.6,9,92.4,0],[11,1,155.65,3,83.2,0],[11,5,158.1,7,118.4,0],[11,2,117,9,107.5,0],[11,4,127.05,6,121.4,0],[11,8,87.7,10,127.1,0],[12,4,99.35,1,123.5,0],[12,8,92.05,5,153.25,0],[12,9,127.7,3,104.75,0],[12,7,149.25,2,96,0],[12,10,121.8,6,144.6,0],[13,1,123.4,5,128.4,0],[13,4,85.75,9,97.2,0],[13,7,133.35,10,165,0],[13,3,100,8,127.6,0],[13,2,123.95,6,183.95,0],[14,4,113.35,5,119.05,1],[14,2,154.65,8,94.3,1],[14,6,195.95,3,105.4,1],[14,9,140.25,10,154.3,1],[15,1,124.25,5,157.6,1],[15,7,126.1,2,137.5,1],[15,4,148.05,8,106.2,1],[15,6,89.7,10,91.65,1],[15,9,137.2,3,99.4,1],[16,2,109.3,5,136.25,1],[16,1,151.05,7,114.1,1],[16,4,136.75,8,103.8,1],[16,10,143.95,9,118.8,1],[16,6,137.85,3,90.75,1]]},"2012":{"m":{"{0F5F2FE6-4091-4528-A294-34C6E9CDCAEC}":"Daniel Rowe","{3352828D-55B1-4CE0-A69D-A2C3FC157D5E}":"Timothy Wilinsky","{3D005716-4B9A-421A-B82B-D38CF7E9FE1E}":"Jake Mangels","{436E913A-7758-459F-8A55-3FB561E78E52}":"Ryan Brewington","{52E23E70-B6F3-40DB-9495-AC849CB55293}":"Thomas Trembulak","{57FE561F-5231-488D-8668-1B36F59ADC33}":"Paul Spotts","{7C0061C6-C08A-4F46-8D8B-A603F36B263A}":"Justin Barnes","{86A17ECD-883B-11D0-9DDB-00A0C9110FEE}":"James Rafel","{AA84C5C6-4DD4-460E-BF25-19B5645223CF}":"nick orphan","{FE993B5E-F7B1-4404-8D83-94718541728C}":"Jarrod Kline"},"t":{"1":{"o":"{3D005716-4B9A-421A-B82B-D38CF7E9FE1E}","n":"No Remorse","f":1},"2":{"o":"{7C0061C6-C08A-4F46-8D8B-A603F36B263A}","n":"The Pain Train","f":3},"3":{"o":"{FE993B5E-F7B1-4404-8D83-94718541728C}","n":"Mo Betta","f":6},"4":{"o":"{3352828D-55B1-4CE0-A69D-A2C3FC157D5E}","n":"Kill 'Em All","f":8},"5":{"o":"{57FE561F-5231-488D-8668-1B36F59ADC33}","n":"Super Ukes","f":10},"6":{"o":"{436E913A-7758-459F-8A55-3FB561E78E52}","n":"Coal Region Heros","f":5},"7":{"o":"{AA84C5C6-4DD4-460E-BF25-19B5645223CF}","n":"The Mighty Orphans","f":2},"8":{"o":"{0F5F2FE6-4091-4528-A294-34C6E9CDCAEC}","n":"Sandusky's Tight Ends","f":4},"9":{"o":"{86A17ECD-883B-11D0-9DDB-00A0C9110FEE}","n":"FA III","f":9},"10":{"o":"{52E23E70-B6F3-40DB-9495-AC849CB55293}","n":"Honky Tonks","f":7}},"g":[[1,2,104.95,1,130.15,0],[1,10,135.65,3,138.85,0],[1,9,129.65,4,97.15,0],[1,8,104.55,5,131.55,0],[1,7,197.05,6,131,0],[2,1,113.1,3,129.15,0],[2,4,143.95,2,133.3,0],[2,5,160.3,10,144.05,0],[2,6,101.55,9,119.95,0],[2,7,90.65,8,135.9,0],[3,4,101.8,1,139.45,0],[3,3,120.05,5,117,0],[3,2,127.95,6,150.7,0],[3,10,105.7,7,100.95,0],[3,9,94.95,8,128.85,0],[4,1,115.85,5,126.15,0],[4,6,139.1,4,162.25,0],[4,7,167.65,3,89.9,0],[4,8,153.4,2,155.2,0],[4,9,144.25,10,131,0],[5,6,93,1,88.75,0],[5,5,190.2,7,131.55,0],[5,4,101.75,8,122.6,0],[5,3,130,9,83.3,0],[5,2,117.8,10,142.5,0],[6,1,142.45,7,73.55,0],[6,8,104.55,6,148.2,0],[6,9,140.85,5,134.35,0],[6,10,111.6,4,108.35,0],[6,2,137.75,3,111.55,0],[7,8,126.65,1,105.1,0],[7,7,133.1,9,117.65,0],[7,6,125.05,10,123.75,0],[7,5,81.45,2,114.95,0],[7,4,111.05,3,135.5,0],[8,1,123.35,9,122.55,0],[8,10,116.15,8,119.85,0],[8,2,150.15,7,175.05,0],[8,3,107.7,6,113.15,0],[8,4,99.6,5,87.8,0],[9,10,141.95,1,186.75,0],[9,9,98.05,2,111.2,0],[9,8,144.15,3,80.4,0],[9,7,151.85,4,138.55,0],[9,6,165.8,5,106.5,0],[10,1,165.55,2,170.45,0],[10,3,122.5,10,114.4,0],[10,4,60.95,9,118.15,0],[10,5,127.55,8,88.85,0],[10,6,108.85,7,146.85,0],[11,3,99.2,1,157.3,0],[11,2,107.9,4,77.7,0],[11,10,106.9,5,100.7,0],[11,9,120.7,6,99.9,0],[11,8,120.55,7,130.8,0],[12,1,138.85,4,122.25,0],[12,5,121.1,3,138.55,0],[12,6,79.95,2,131.75,0],[12,7,131.75,10,103.35,0],[12,8,143.75,9,131,0],[13,5,129.15,1,161.2,0],[13,4,103.35,6,115.4,0],[13,3,129,7,111.1,0],[13,2,113.15,8,96.4,0],[13,10,136.65,9,127.25,0],[14,3,88,8,118.8,1],[14,2,120.3,6,108.6,1],[14,9,133.7,5,126.7,1],[14,10,128.9,4,113.1,1],[15,1,139.1,8,114.25,1],[15,7,139.55,2,83.9,1],[15,3,92.8,6,146.95,1],[15,9,122.15,10,138.85,1],[15,5,66.15,4,115.35,1],[16,1,154.45,7,129.1,1],[16,2,193.75,8,138.05,1],[16,3,94.95,6,152.55,1],[16,10,137.4,4,109.3,1],[16,9,126.6,5,118.95,1]]},"2013":{"m":{"{0F5F2FE6-4091-4528-A294-34C6E9CDCAEC}":"Daniel Rowe","{3352828D-55B1-4CE0-A69D-A2C3FC157D5E}":"Timothy Wilinsky","{3D005716-4B9A-421A-B82B-D38CF7E9FE1E}":"Jake Mangels","{436E913A-7758-459F-8A55-3FB561E78E52}":"Ryan Brewington","{52E23E70-B6F3-40DB-9495-AC849CB55293}":"Thomas Trembulak","{57FE561F-5231-488D-8668-1B36F59ADC33}":"Paul Spotts","{7C0061C6-C08A-4F46-8D8B-A603F36B263A}":"Justin Barnes","{86A17ECD-883B-11D0-9DDB-00A0C9110FEE}":"James Rafel","{AA84C5C6-4DD4-460E-BF25-19B5645223CF}":"nick orphan","{FE993B5E-F7B1-4404-8D83-94718541728C}":"Jarrod Kline"},"t":{"1":{"o":"{3D005716-4B9A-421A-B82B-D38CF7E9FE1E}","n":"No Remorse","f":7},"2":{"o":"{7C0061C6-C08A-4F46-8D8B-A603F36B263A}","n":"The Pain Train","f":2},"3":{"o":"{FE993B5E-F7B1-4404-8D83-94718541728C}","n":"Mo Betta","f":3},"4":{"o":"{3352828D-55B1-4CE0-A69D-A2C3FC157D5E}","n":"Kill 'Em All","f":5},"5":{"o":"{57FE561F-5231-488D-8668-1B36F59ADC33}","n":"Super Ukes","f":1},"6":{"o":"{436E913A-7758-459F-8A55-3FB561E78E52}","n":"Coal Region Heros","f":6},"7":{"o":"{AA84C5C6-4DD4-460E-BF25-19B5645223CF}","n":"The Mighty Orphans","f":9},"8":{"o":"{0F5F2FE6-4091-4528-A294-34C6E9CDCAEC}","n":"Alpha Kenny Body","f":4},"9":{"o":"{86A17ECD-883B-11D0-9DDB-00A0C9110FEE}","n":"FA III","f":8},"10":{"o":"{52E23E70-B6F3-40DB-9495-AC849CB55293}","n":"Honky Tonks","f":10}},"g":[[1,2,159.85,1,124.85,0],[1,10,115.25,3,124.35,0],[1,9,117.4,4,188.45,0],[1,8,144.8,5,175.75,0],[1,7,151.75,6,171.95,0],[2,1,94.15,3,163.7,0],[2,4,150.5,2,159.2,0],[2,5,119.15,10,116.9,0],[2,6,132.4,9,135.3,0],[2,7,80,8,118.75,0],[3,4,114.85,1,98.7,0],[3,3,168.75,5,114.9,0],[3,2,126.75,6,117.5,0],[3,10,93.45,7,146.8,0],[3,9,85.85,8,114.3,0],[4,1,130,5,178.15,0],[4,6,128.5,4,121.8,0],[4,7,132.85,3,157.95,0],[4,8,103.75,2,141.9,0],[4,9,173.55,10,116.75,0],[5,6,102.4,1,175.4,0],[5,5,164.75,7,109.9,0],[5,4,119,8,104.25,0],[5,3,139.45,9,129.15,0],[5,2,102.75,10,112.9,0],[6,1,112.3,7,125.4,0],[6,8,118.4,6,118.95,0],[6,9,154.25,5,85.25,0],[6,10,58.75,4,108.85,0],[6,2,122.5,3,99.95,0],[7,8,121.95,1,124.8,0],[7,7,124.2,9,134.15,0],[7,6,125,10,105.2,0],[7,5,102.9,2,95.2,0],[7,4,106.65,3,114,0],[8,1,116.15,9,67.25,0],[8,10,103.9,8,109.4,0],[8,2,170.1,7,145.8,0],[8,3,131.05,6,146.95,0],[8,4,154.2,5,121.9,0],[9,10,98.15,1,148.95,0],[9,9,130.6,2,141.75,0],[9,8,133.85,3,145.25,0],[9,7,105.8,4,112.8,0],[9,6,101.75,5,106.55,0],[10,1,92.6,2,132.65,0],[10,3,139.95,10,87.15,0],[10,4,128.75,9,144.8,0],[10,5,112.6,8,112.1,0],[10,6,108.3,7,92.4,0],[11,3,175.05,1,109.5,0],[11,2,155.2,4,138.5,0],[11,10,92.55,5,109.75,0],[11,9,104.25,6,130.45,0],[11,8,112.65,7,91.15,0],[12,1,86.2,4,99.05,0],[12,5,113.45,3,147.35,0],[12,6,101.8,2,122.55,0],[12,7,110.3,10,127.5,0],[12,8,137.55,9,122.75,0],[13,5,157.8,1,98,0],[13,4,120.55,6,106.25,0],[13,3,150.55,7,92.95,0],[13,2,203.25,8,137.85,0],[13,10,149.05,9,92.5,0],[14,5,116.8,6,98.75,1],[14,4,82.8,8,165.6,1],[14,9,188.45,1,129.25,1],[14,7,110.05,10,83.3,1],[15,2,177.85,8,125.45,1],[15,3,145.75,5,146.05,1],[15,4,134.45,6,118.65,1],[15,9,119.4,7,85.15,1],[15,1,131.25,10,95.15,1],[16,2,104.4,5,120.6,1],[16,3,166.05,8,152.2,1],[16,4,146.4,6,68.05,1],[16,9,102.9,1,112.45,1],[16,7,106.75,10,53.75,1]]},"2014":{"m":{"{0F5F2FE6-4091-4528-A294-34C6E9CDCAEC}":"Daniel Rowe","{3352828D-55B1-4CE0-A69D-A2C3FC157D5E}":"Timothy Wilinsky","{3D005716-4B9A-421A-B82B-D38CF7E9FE1E}":"Jake Mangels","{436E913A-7758-459F-8A55-3FB561E78E52}":"Ryan Brewington","{57FE561F-5231-488D-8668-1B36F59ADC33}":"Paul Spotts","{7C0061C6-C08A-4F46-8D8B-A603F36B263A}":"Justin Barnes","{86A17ECD-883B-11D0-9DDB-00A0C9110FEE}":"James Rafel","{AA84C5C6-4DD4-460E-BF25-19B5645223CF}":"nick orphan","{AEA88FDA-D4AB-4BE8-A7FF-FB8FA9AA4A3E}":"Andrew Gutkowski","{FE993B5E-F7B1-4404-8D83-94718541728C}":"Jarrod Kline"},"t":{"1":{"o":"{3D005716-4B9A-421A-B82B-D38CF7E9FE1E}","n":"No Remorse","f":1},"2":{"o":"{7C0061C6-C08A-4F46-8D8B-A603F36B263A}","n":"The Pain Train","f":4},"3":{"o":"{FE993B5E-F7B1-4404-8D83-94718541728C}","n":"Mo Betta","f":7},"4":{"o":"{3352828D-55B1-4CE0-A69D-A2C3FC157D5E}","n":"Kill 'Em All","f":3},"5":{"o":"{57FE561F-5231-488D-8668-1B36F59ADC33}","n":"Super Ukes","f":9},"6":{"o":"{436E913A-7758-459F-8A55-3FB561E78E52}","n":"Coal Region Heros","f":8},"7":{"o":"{AA84C5C6-4DD4-460E-BF25-19B5645223CF}","n":"The Mighty Orphans","f":10},"8":{"o":"{0F5F2FE6-4091-4528-A294-34C6E9CDCAEC}","n":"Miley Cyrus Big Dumps","f":6},"9":{"o":"{86A17ECD-883B-11D0-9DDB-00A0C9110FEE}","n":"FA III","f":5},"10":{"o":"{AEA88FDA-D4AB-4BE8-A7FF-FB8FA9AA4A3E}","n":"Big Viktory","f":2}},"g":[[1,2,119.45,1,105.75,0],[1,10,133.25,3,132.4,0],[1,9,126.3,4,161.4,0],[1,8,90.85,5,146,0],[1,7,103.6,6,119.45,0],[2,1,128.1,3,148.75,0],[2,4,83.3,2,128.8,0],[2,5,157.4,10,84.95,0],[2,6,180,9,129.85,0],[2,7,128.05,8,84.65,0],[3,4,134.65,1,97.95,0],[3,3,161.55,5,90.35,0],[3,2,123.35,6,86,0],[3,10,110.95,7,96.7,0],[3,9,143.4,8,107.15,0],[4,1,122.45,5,137,0],[4,6,117.1,4,144.6,0],[4,7,124.85,3,78.3,0],[4,8,101.55,2,154.95,0],[4,9,141.45,10,113.5,0],[5,6,141.2,1,100.95,0],[5,5,120.15,7,71.45,0],[5,4,103.4,8,102.05,0],[5,3,118.65,9,122.8,0],[5,2,135.35,10,119.75,0],[6,1,94.85,7,104.75,0],[6,8,148.1,6,123.45,0],[6,9,112.4,5,112.7,0],[6,10,133.95,4,127.4,0],[6,2,143.95,3,121.15,0],[7,8,133.2,1,134.2,0],[7,7,98.35,9,146,0],[7,6,129.45,10,122,0],[7,5,136.05,2,143.3,0],[7,4,112.65,3,67.5,0],[8,1,135.65,9,142.7,0],[8,10,141.15,8,177.1,0],[8,2,154,7,79.75,0],[8,3,139,6,144.3,0],[8,4,133.8,5,98.05,0],[9,10,98.55,1,149.95,0],[9,9,90.4,2,119.6,0],[9,8,165.5,3,129.3,0],[9,7,159.15,4,131.5,0],[9,6,136.05,5,98.65,0],[10,1,159.55,2,139.6,0],[10,3,95,10,123.05,0],[10,4,116.35,9,135.05,0],[10,5,169.05,8,113.75,0],[10,6,158.25,7,119,0],[11,3,136.3,1,143.9,0],[11,2,100.95,4,111.65,0],[11,10,151.25,5,129.9,0],[11,9,126.6,6,118.85,0],[11,8,106.25,7,79.35,0],[12,1,188.2,4,131.1,0],[12,5,97.35,3,104.5,0],[12,6,132,2,148.95,0],[12,7,137.3,10,155.8,0],[12,8,126.95,9,122.7,0],[13,5,88.5,1,156.15,0],[13,4,147.3,6,108.6,0],[13,3,146.9,7,74.95,0],[13,2,120.25,8,133.65,0],[13,10,158.95,9,129.3,0],[14,1,146.5,6,122,0],[14,7,73.75,5,165.9,0],[14,8,205,4,153.7,0],[14,9,118.9,3,140.25,0],[14,10,152.65,2,79.25,0],[15,2,105.45,1,125.2,1],[15,10,142.45,4,137.35,1],[15,6,100.1,8,126,1],[15,9,143.35,5,100,1],[15,3,109.6,7,90.65,1],[16,10,112.65,1,149.3,1],[16,2,101.95,4,126.15,1],[16,8,89.9,9,92.55,1],[16,6,114.15,3,133.9,1],[16,5,149.45,7,110.95,1]]},"2015":{"m":{"{0F5F2FE6-4091-4528-A294-34C6E9CDCAEC}":"Daniel Rowe","{3352828D-55B1-4CE0-A69D-A2C3FC157D5E}":"Timothy Wilinsky","{3D005716-4B9A-421A-B82B-D38CF7E9FE1E}":"Jake Mangels","{436E913A-7758-459F-8A55-3FB561E78E52}":"Ryan Brewington","{71D8959C-4CC8-4FF0-9895-9C4CC8CFF092}":"Craig Hollenbach","{76D87239-68F0-4066-9B6B-AB4CAE09C66D}":"ryan bird","{7C0061C6-C08A-4F46-8D8B-A603F36B263A}":"Justin Barnes","{86A17ECD-883B-11D0-9DDB-00A0C9110FEE}":"James Rafel","{AA84C5C6-4DD4-460E-BF25-19B5645223CF}":"nick orphan","{AEA88FDA-D4AB-4BE8-A7FF-FB8FA9AA4A3E}":"Andrew Gutkowski"},"t":{"1":{"o":"{3D005716-4B9A-421A-B82B-D38CF7E9FE1E}","n":"No Remorse","f":10},"2":{"o":"{7C0061C6-C08A-4F46-8D8B-A603F36B263A}","n":"The EBDBBnB","f":1},"3":{"o":"{76D87239-68F0-4066-9B6B-AB4CAE09C66D}","n":"The Birdman","f":9},"4":{"o":"{3352828D-55B1-4CE0-A69D-A2C3FC157D5E}","n":"Kill 'Em All","f":3},"5":{"o":"{71D8959C-4CC8-4FF0-9895-9C4CC8CFF092}","n":"Craig's A Bastard","f":8},"6":{"o":"{436E913A-7758-459F-8A55-3FB561E78E52}","n":"Deflated Balls","f":4},"7":{"o":"{AA84C5C6-4DD4-460E-BF25-19B5645223CF}","n":"The Mighty Orphans","f":2},"8":{"o":"{0F5F2FE6-4091-4528-A294-34C6E9CDCAEC}","n":"The Virtual Machine","f":7},"9":{"o":"{86A17ECD-883B-11D0-9DDB-00A0C9110FEE}","n":"CinderellaStory ...OuttaNowhere","f":5},"10":{"o":"{AEA88FDA-D4AB-4BE8-A7FF-FB8FA9AA4A3E}","n":"Big Viktory","f":6}},"g":[[1,2,132.65,1,108.35,0],[1,10,127.55,3,152.45,0],[1,9,104.05,4,150.3,0],[1,8,87.2,5,135.1,0],[1,7,159.1,6,126.6,0],[2,1,121.3,3,118.75,0],[2,4,177.35,2,110.25,0],[2,5,119.85,10,115.25,0],[2,6,81.3,9,109.4,0],[2,7,135.7,8,118.45,0],[3,4,126.9,1,176.25,0],[3,3,117.95,5,125.6,0],[3,2,104.75,6,114.4,0],[3,10,173.75,7,111.6,0],[3,9,187.75,8,162.6,0],[4,1,138.4,5,157.5,0],[4,6,103.9,4,98.75,0],[4,7,93,3,87.3,0],[4,8,111.95,2,135.6,0],[4,9,81.35,10,99.4,0],[5,6,75.05,1,137.15,0],[5,5,129.05,7,139.35,0],[5,4,122.2,8,119,0],[5,3,72.45,9,151.15,0],[5,2,185.85,10,84.3,0],[6,1,115.65,7,153.05,0],[6,8,109.2,6,130.95,0],[6,9,89.25,5,173.25,0],[6,10,84.95,4,135.15,0],[6,2,156.6,3,84.3,0],[7,8,114.15,1,86.1,0],[7,7,148.9,9,135.35,0],[7,6,157.75,10,138.25,0],[7,5,111.8,2,120.85,0],[7,4,118.2,3,142.35,0],[8,1,129.25,9,136.45,0],[8,10,94.7,8,167.05,0],[8,2,172.7,7,131.5,0],[8,3,93.85,6,95.5,0],[8,4,124.4,5,105.95,0],[9,10,165.75,1,81.05,0],[9,9,104.5,2,165.05,0],[9,8,135,3,146.5,0],[9,7,109.55,4,204.4,0],[9,6,116.8,5,157.8,0],[10,1,125.85,2,85.95,0],[10,3,97.9,10,125.75,0],[10,4,164,9,140.7,0],[10,5,64.35,8,101.1,0],[10,6,115.05,7,113.2,0],[11,3,82.45,1,106.6,0],[11,2,103.35,4,101.35,0],[11,10,102.85,5,82.6,0],[11,9,133.75,6,121.15,0],[11,8,85.6,7,101.75,0],[12,1,131.25,4,105.25,0],[12,5,183.1,3,132.4,0],[12,6,138.75,2,110.45,0],[12,7,129.9,10,129.95,0],[12,8,155.1,9,107.4,0],[13,5,124,1,152.2,0],[13,4,171.5,6,121.35,0],[13,3,98.1,7,130.9,0],[13,2,133.5,8,81.7,0],[13,10,175.55,9,121.9,0],[14,1,112.45,6,140.75,0],[14,7,176.15,5,88.85,0],[14,8,130.5,4,100.55,0],[14,9,90.3,3,117.4,0],[14,10,111.05,2,138.6,0],[15,2,140.75,6,93.65,1],[15,7,160.8,4,156.1,1],[15,5,142.15,10,211.7,1],[15,1,98.6,9,161.05,1],[15,8,161.35,3,99.6,1],[16,2,119.15,7,100.85,1],[16,4,97.4,6,90.85,1],[16,10,117.8,9,158.05,1],[16,5,127.95,8,130.25,1],[16,1,135.35,3,139.3,1]]},"2016":{"m":{"{0B1D5FDC-6D9A-4265-B6D3-DAF1B89D1D95}":"Justin Rickert","{0F5F2FE6-4091-4528-A294-34C6E9CDCAEC}":"Daniel Rowe","{3352828D-55B1-4CE0-A69D-A2C3FC157D5E}":"Timothy Wilinsky","{3D005716-4B9A-421A-B82B-D38CF7E9FE1E}":"Jake Mangels","{436E913A-7758-459F-8A55-3FB561E78E52}":"Ryan Brewington","{71D8959C-4CC8-4FF0-9895-9C4CC8CFF092}":"Craig Hollenbach","{76D87239-68F0-4066-9B6B-AB4CAE09C66D}":"ryan bird","{7C0061C6-C08A-4F46-8D8B-A603F36B263A}":"Justin Barnes","{AA84C5C6-4DD4-460E-BF25-19B5645223CF}":"nick orphan","{AEA88FDA-D4AB-4BE8-A7FF-FB8FA9AA4A3E}":"Andrew Gutkowski"},"t":{"1":{"o":"{3D005716-4B9A-421A-B82B-D38CF7E9FE1E}","n":"No Remorse","f":8},"2":{"o":"{7C0061C6-C08A-4F46-8D8B-A603F36B263A}","n":"The EBDBBnB","f":1},"3":{"o":"{76D87239-68F0-4066-9B6B-AB4CAE09C66D}","n":"The Birdman","f":3},"4":{"o":"{3352828D-55B1-4CE0-A69D-A2C3FC157D5E}","n":"Kill 'Em All","f":4},"5":{"o":"{71D8959C-4CC8-4FF0-9895-9C4CC8CFF092}","n":"Craig's A Bastard","f":5},"6":{"o":"{436E913A-7758-459F-8A55-3FB561E78E52}","n":"Deflated Balls","f":9},"7":{"o":"{AA84C5C6-4DD4-460E-BF25-19B5645223CF}","n":"The Mighty Orphans","f":6},"8":{"o":"{0F5F2FE6-4091-4528-A294-34C6E9CDCAEC}","n":"The Virtual Machine","f":10},"9":{"o":"{0B1D5FDC-6D9A-4265-B6D3-DAF1B89D1D95}","n":"CinderellaStory ...OuttaNowhere","f":7},"10":{"o":"{AEA88FDA-D4AB-4BE8-A7FF-FB8FA9AA4A3E}","n":"Big Viktory","f":2}},"g":[[1,2,204.65,1,161.95,0],[1,10,101.25,3,149.45,0],[1,9,122,4,146.65,0],[1,8,93.35,5,113.85,0],[1,7,76.9,6,122.7,0],[2,1,147.7,3,166.75,0],[2,4,125.3,2,85.15,0],[2,5,117.2,10,136.2,0],[2,6,135.3,9,130.85,0],[2,7,84.95,8,122.9,0],[3,4,111.6,1,110.75,0],[3,3,107.75,5,111.75,0],[3,2,170.8,6,128.1,0],[3,10,138.1,7,115.95,0],[3,9,124.1,8,134,0],[4,1,156,5,98.15,0],[4,6,138.6,4,181.85,0],[4,7,122.45,3,115.35,0],[4,8,82.05,2,126.35,0],[4,9,121.75,10,129.95,0],[5,6,121.9,1,170.7,0],[5,5,111.7,7,128.1,0],[5,4,136.2,8,133.85,0],[5,3,121.1,9,110.9,0],[5,2,106.8,10,143.55,0],[6,1,108.5,7,56.5,0],[6,8,142.65,6,87.7,0],[6,9,138.9,5,150.25,0],[6,10,105.8,4,119.75,0],[6,2,166.85,3,121.65,0],[7,8,87,1,148.05,0],[7,7,131.65,9,73.9,0],[7,6,99.35,10,115.85,0],[7,5,119.9,2,153.95,0],[7,4,135.6,3,136,0],[8,1,106.3,9,96.15,0],[8,10,125.5,8,115.2,0],[8,2,109.25,7,79.75,0],[8,3,132.85,6,132.85,0],[8,4,162.55,5,112.7,0],[9,10,146,1,113.35,0],[9,9,128.8,2,116.55,0],[9,8,40.55,3,182.85,0],[9,7,120.2,4,167.7,0],[9,6,72.05,5,104.85,0],[10,1,118.7,2,115.45,0],[10,3,121.45,10,167.05,0],[10,4,157.8,9,128.7,0],[10,5,131.8,8,97.3,0],[10,6,137.9,7,143.4,0],[11,3,127.85,1,93.5,0],[11,2,88.85,4,120.8,0],[11,10,120.2,5,143.65,0],[11,9,99.05,6,126.6,0],[11,8,115.7,7,101.6,0],[12,1,122.7,4,122.05,0],[12,5,111.25,3,167.6,0],[12,6,118.5,2,125.4,0],[12,7,89.55,10,108.45,0],[12,8,105.1,9,131.95,0],[13,5,164.95,1,81.8,0],[13,4,112.05,6,176.45,0],[13,3,95.15,7,152.7,0],[13,2,87.9,8,113.65,0],[13,10,115.3,9,128.85,0],[14,1,81.7,6,128.5,0],[14,7,120.4,5,114.9,0],[14,8,135.45,4,70.3,0],[14,9,83.8,3,78.9,0],[14,10,136.9,2,123.25,0],[15,4,104.8,2,175.05,1],[15,10,113.2,3,96.35,1],[15,1,93.7,5,121.15,1],[15,7,116.7,8,107.05,1],[15,6,131.3,9,135.75,1],[16,10,102.05,2,112.15,1],[16,4,97.3,3,129.35,1],[16,5,137.7,7,130.4,1],[16,1,138.3,9,142.2,1],[16,8,89.8,6,139.2,1]]},"2017":{"m":{"{0B1D5FDC-6D9A-4265-B6D3-DAF1B89D1D95}":"Justin Rickert","{0F5F2FE6-4091-4528-A294-34C6E9CDCAEC}":"Daniel Rowe","{3352828D-55B1-4CE0-A69D-A2C3FC157D5E}":"Timothy Wilinsky","{3D005716-4B9A-421A-B82B-D38CF7E9FE1E}":"Jake Mangels","{436E913A-7758-459F-8A55-3FB561E78E52}":"Ryan Brewington","{71D8959C-4CC8-4FF0-9895-9C4CC8CFF092}":"Craig Hollenbach","{76D87239-68F0-4066-9B6B-AB4CAE09C66D}":"ryan bird","{7C0061C6-C08A-4F46-8D8B-A603F36B263A}":"Justin Barnes","{AA84C5C6-4DD4-460E-BF25-19B5645223CF}":"nick orphan","{AEA88FDA-D4AB-4BE8-A7FF-FB8FA9AA4A3E}":"Andrew Gutkowski"},"t":{"1":{"o":"{3D005716-4B9A-421A-B82B-D38CF7E9FE1E}","n":"No Remorse","f":9},"2":{"o":"{7C0061C6-C08A-4F46-8D8B-A603F36B263A}","n":"The EBDBBnB","f":1},"3":{"o":"{76D87239-68F0-4066-9B6B-AB4CAE09C66D}","n":"The Birdman","f":2},"4":{"o":"{3352828D-55B1-4CE0-A69D-A2C3FC157D5E}","n":"Kill 'Em All","f":10},"5":{"o":"{71D8959C-4CC8-4FF0-9895-9C4CC8CFF092}","n":"Craig's A Bastard","f":3},"6":{"o":"{436E913A-7758-459F-8A55-3FB561E78E52}","n":"Deflated Balls","f":4},"7":{"o":"{AA84C5C6-4DD4-460E-BF25-19B5645223CF}","n":"The Mighty Orphans","f":5},"8":{"o":"{0F5F2FE6-4091-4528-A294-34C6E9CDCAEC}","n":"The Virtual Machine","f":6},"9":{"o":"{0B1D5FDC-6D9A-4265-B6D3-DAF1B89D1D95}","n":"CinderellaStory ...OuttaNowhere","f":8},"10":{"o":"{AEA88FDA-D4AB-4BE8-A7FF-FB8FA9AA4A3E}","n":"Big Viktory","f":7}},"g":[[1,2,135.55,1,72.55,0],[1,10,89.45,3,118.9,0],[1,9,118.2,4,96.55,0],[1,8,82.3,5,156.75,0],[1,7,105.7,6,109.5,0],[2,1,99.15,3,113.95,0],[2,4,89.6,2,135.05,0],[2,5,89.9,10,112.8,0],[2,6,150.55,9,85.2,0],[2,7,124.9,8,151,0],[3,4,132.5,1,116.3,0],[3,3,110.5,5,158.6,0],[3,2,145.95,6,68.1,0],[3,10,135.25,7,121.5,0],[3,9,129.05,8,144.95,0],[4,1,109,5,118.05,0],[4,6,105.15,4,101.7,0],[4,7,144.65,3,100.2,0],[4,8,96.3,2,126.7,0],[4,9,141.35,10,77.95,0],[5,6,121.9,1,93.9,0],[5,5,155.2,7,107.15,0],[5,4,127.7,8,82,0],[5,3,123.9,9,109.8,0],[5,2,131.35,10,91.05,0],[6,1,121.45,7,125,0],[6,8,117.75,6,126.9,0],[6,9,96.2,5,144.2,0],[6,10,128.55,4,145,0],[6,2,89.3,3,93.95,0],[7,8,84.75,1,94.45,0],[7,7,116,9,162.6,0],[7,6,111.8,10,111.15,0],[7,5,123.8,2,140.6,0],[7,4,106.55,3,113,0],[8,1,113.5,9,152.9,0],[8,10,125,8,103.45,0],[8,2,118.95,7,91.55,0],[8,3,138.95,6,97.55,0],[8,4,141.35,5,123.2,0],[9,10,135.55,1,102.95,0],[9,9,119.15,2,98.8,0],[9,8,143.65,3,115.35,0],[9,7,98.05,4,109.85,0],[9,6,82.75,5,100.55,0],[10,1,110.4,2,136.4,0],[10,3,146.55,10,143.8,0],[10,4,114.1,9,105.6,0],[10,5,89.45,8,79.1,0],[10,6,103.35,7,125.85,0],[11,3,125.25,1,86.6,0],[11,2,127,4,92.5,0],[11,10,95,5,161.5,0],[11,9,95.9,6,108.8,0],[11,8,88.25,7,159.55,0],[12,1,121.05,4,113.05,0],[12,5,137.75,3,149.1,0],[12,6,114.95,2,122.45,0],[12,7,159,10,121.35,0],[12,8,122.8,9,95.55,0],[13,5,121.05,1,130.5,0],[13,4,103.05,6,93,0],[13,3,103.8,7,145,0],[13,2,134.1,8,98.2,0],[13,10,106.8,9,108.65,0],[14,1,72.85,6,96.4,0],[14,7,117.8,5,132.25,0],[14,8,119.8,4,111.85,0],[14,9,128.15,3,124.25,0],[14,10,125.45,2,163.55,0],[15,2,159.6,6,155,1],[15,5,104.25,3,136.6,1],[15,9,68.75,8,86,1],[15,4,77.8,7,158.75,1],[15,10,113.9,1,102.4,1],[16,2,114.05,3,93.85,1],[16,5,118.9,6,113.6,1],[16,7,138.35,8,42.25,1],[16,9,75.75,10,102.15,1],[16,4,81.4,1,115.8,1]]},"2018":{"m":{"{0B1D5FDC-6D9A-4265-B6D3-DAF1B89D1D95}":"Justin Rickert","{0F5F2FE6-4091-4528-A294-34C6E9CDCAEC}":"Daniel Rowe","{3352828D-55B1-4CE0-A69D-A2C3FC157D5E}":"Timothy Wilinsky","{3D005716-4B9A-421A-B82B-D38CF7E9FE1E}":"Jake Mangels","{436E913A-7758-459F-8A55-3FB561E78E52}":"Ryan Brewington","{76D87239-68F0-4066-9B6B-AB4CAE09C66D}":"ryan bird","{7C0061C6-C08A-4F46-8D8B-A603F36B263A}":"Justin Barnes","{AA84C5C6-4DD4-460E-BF25-19B5645223CF}":"nick orphan","{AEA88FDA-D4AB-4BE8-A7FF-FB8FA9AA4A3E}":"Andrew Gutkowski","{D4797238-2F25-4B13-801F-1F1315072CF0}":"Nick Lapchak"},"t":{"1":{"o":"{3D005716-4B9A-421A-B82B-D38CF7E9FE1E}","n":"No Remorse","f":3},"2":{"o":"{7C0061C6-C08A-4F46-8D8B-A603F36B263A}","n":"The Pain Train","f":2},"3":{"o":"{76D87239-68F0-4066-9B6B-AB4CAE09C66D}","n":"The Birdman","f":1},"4":{"o":"{3352828D-55B1-4CE0-A69D-A2C3FC157D5E}","n":"Kill 'Em All","f":5},"5":{"o":"{D4797238-2F25-4B13-801F-1F1315072CF0}","n":"Can of Whoop A$$","f":6},"6":{"o":"{436E913A-7758-459F-8A55-3FB561E78E52}","n":"Deflated Balls","f":7},"7":{"o":"{AA84C5C6-4DD4-460E-BF25-19B5645223CF}","n":"The Mighty Orphans","f":9},"8":{"o":"{0F5F2FE6-4091-4528-A294-34C6E9CDCAEC}","n":"The Virtual Machine","f":10},"9":{"o":"{0B1D5FDC-6D9A-4265-B6D3-DAF1B89D1D95}","n":"CinderellaStory ...OuttaNowhere","f":4},"10":{"o":"{AEA88FDA-D4AB-4BE8-A7FF-FB8FA9AA4A3E}","n":"Big Viktory","f":8}},"g":[[1,2,115,1,131.5,0],[1,10,103.95,3,104.7,0],[1,9,208,4,173.55,0],[1,8,132.55,5,119.8,0],[1,7,143.5,6,130.15,0],[2,1,170.65,3,156.9,0],[2,4,127.45,2,150.1,0],[2,5,152.1,10,105.45,0],[2,6,106.15,9,137.1,0],[2,7,114.95,8,160.9,0],[3,4,159,1,126.5,0],[3,3,141.9,5,116.2,0],[3,2,102.3,6,126.2,0],[3,10,106.15,7,121.65,0],[3,9,114.5,8,104.35,0],[4,1,147.5,5,143.1,0],[4,6,130.15,4,123.75,0],[4,7,133.5,3,114.1,0],[4,8,117.9,2,145.05,0],[4,9,171.75,10,132.2,0],[5,6,146.45,1,147.35,0],[5,5,136.15,7,155.3,0],[5,4,113.75,8,119.5,0],[5,3,122.75,9,116.35,0],[5,2,156.9,10,86.75,0],[6,1,147.3,7,135.45,0],[6,8,114.35,6,133.75,0],[6,9,183,5,135.95,0],[6,10,111.35,4,73.65,0],[6,2,158.75,3,140.7,0],[7,8,83.75,1,154.5,0],[7,7,93,9,104.05,0],[7,6,168.45,10,109.35,0],[7,5,168.9,2,97.9,0],[7,4,118.65,3,127.4,0],[8,1,154.45,9,121.9,0],[8,10,123.05,8,141.6,0],[8,2,178.2,7,104,0],[8,3,163.15,6,136.45,0],[8,4,122.2,5,164.1,0],[9,10,109.55,1,122.1,0],[9,9,129.45,2,141.75,0],[9,8,110.75,3,125.55,0],[9,7,90.15,4,173.35,0],[9,6,137.25,5,96.2,0],[10,1,111.7,2,104.6,0],[10,3,114.45,10,152.55,0],[10,4,188.85,9,163.4,0],[10,5,81.7,8,129.4,0],[10,6,148.25,7,172.1,0],[11,3,111.8,1,128.8,0],[11,2,122.65,4,186.35,0],[11,10,134.35,5,128.45,0],[11,9,114.15,6,124.45,0],[11,8,97.4,7,143.6,0],[12,1,138.75,4,151.55,0],[12,5,160.2,3,149.6,0],[12,6,81.9,2,134.2,0],[12,7,92.7,10,124.65,0],[12,8,124.6,9,166.4,0],[13,5,115.15,1,174.9,0],[13,4,119.25,6,122.15,0],[13,3,166.35,7,110.25,0],[13,2,131.05,8,102.55,0],[13,10,104.5,9,99.15,0],[14,1,87.5,6,86.35,0],[14,7,100.9,5,113.6,0],[14,8,170,4,172.25,0],[14,9,169.9,3,133.45,0],[14,10,111.35,2,135.65,0],[15,1,146.8,3,166.25,1],[15,2,103.75,9,83.05,1],[15,6,92.5,4,102.85,1],[15,7,81.3,5,90.05,1],[15,8,92.55,10,93.5,1],[16,2,122.2,3,212.95,1],[16,1,113.6,9,112.55,1],[16,4,151.7,5,106.55,1],[16,6,133.3,10,102.55,1],[16,7,105.4,8,93.3,1]]},"2019":{"m":{"{0B1D5FDC-6D9A-4265-B6D3-DAF1B89D1D95}":"Justin Rickert","{0F5F2FE6-4091-4528-A294-34C6E9CDCAEC}":"Daniel Rowe","{3352828D-55B1-4CE0-A69D-A2C3FC157D5E}":"Timothy  Wilinsky","{3D005716-4B9A-421A-B82B-D38CF7E9FE1E}":"Jake Mangels","{436E913A-7758-459F-8A55-3FB561E78E52}":"Ryan Brewington","{76D87239-68F0-4066-9B6B-AB4CAE09C66D}":"ryan bird","{7C0061C6-C08A-4F46-8D8B-A603F36B263A}":"Justin Barnes","{AA84C5C6-4DD4-460E-BF25-19B5645223CF}":"nick orphan","{AEA88FDA-D4AB-4BE8-A7FF-FB8FA9AA4A3E}":"Andrew Gutkowski","{D4797238-2F25-4B13-801F-1F1315072CF0}":"Nick Lapchak"},"t":{"1":{"o":"{3D005716-4B9A-421A-B82B-D38CF7E9FE1E}","n":"No Remorse","f":2},"2":{"o":"{7C0061C6-C08A-4F46-8D8B-A603F36B263A}","n":"The Pain Train","f":7},"3":{"o":"{76D87239-68F0-4066-9B6B-AB4CAE09C66D}","n":"The Birdman","f":4},"4":{"o":"{3352828D-55B1-4CE0-A69D-A2C3FC157D5E}","n":"Kill 'Em All","f":1},"5":{"o":"{D4797238-2F25-4B13-801F-1F1315072CF0}","n":"Can of Whoop A$$","f":9},"6":{"o":"{436E913A-7758-459F-8A55-3FB561E78E52}","n":"Deflated Balls","f":10},"7":{"o":"{AA84C5C6-4DD4-460E-BF25-19B5645223CF}","n":"The Mighty Orphans","f":8},"8":{"o":"{0F5F2FE6-4091-4528-A294-34C6E9CDCAEC}","n":"The Virtual Machine","f":6},"9":{"o":"{0B1D5FDC-6D9A-4265-B6D3-DAF1B89D1D95}","n":"CinderellaStory ...OuttaNowhere","f":3},"10":{"o":"{AEA88FDA-D4AB-4BE8-A7FF-FB8FA9AA4A3E}","n":"Big Viktory","f":5}},"g":[[1,5,131.1,3,135.55,0],[1,9,124.9,1,117.15,0],[1,8,87.8,10,135,0],[1,7,146.8,4,188.85,0],[1,2,112.5,6,142.7,0],[2,3,90.95,1,151.7,0],[2,10,107.05,5,100.55,0],[2,4,134.25,9,107.05,0],[2,6,92.3,8,146.1,0],[2,2,115.55,7,124.3,0],[3,10,135.65,3,90.25,0],[3,1,144,4,132.05,0],[3,5,100.55,6,149.75,0],[3,9,118.15,2,186.3,0],[3,8,132.25,7,153.1,0],[4,3,107.95,4,133.05,0],[4,6,126.15,10,89.85,0],[4,2,119.45,1,125.4,0],[4,7,149.35,5,100.75,0],[4,8,104.55,9,113.2,0],[5,6,117.75,3,125.4,0],[5,4,149.75,2,164.15,0],[5,10,130.05,7,142.95,0],[5,1,161.3,8,143.45,0],[5,5,93.55,9,160.6,0],[6,3,108.15,2,124.4,0],[6,7,117.45,6,122.2,0],[6,8,137.6,4,163.2,0],[6,9,120.6,10,150.9,0],[6,5,95.35,1,132.35,0],[7,7,108.3,3,156.35,0],[7,2,89.85,8,160.05,0],[7,6,114.15,9,122.95,0],[7,4,140.3,5,103.2,0],[7,10,54.65,1,129.55,0],[8,3,139.85,8,100.65,0],[8,9,141.75,7,94.45,0],[8,5,166.85,2,138.5,0],[8,1,148.9,6,116.45,0],[8,10,107.2,4,130.25,0],[9,9,140,3,147.75,0],[9,8,158.05,5,123.25,0],[9,7,113.1,1,122.6,0],[9,2,87.15,10,115.35,0],[9,6,123.45,4,134.95,0],[10,3,122.65,5,111.7,0],[10,1,103.1,9,86.1,0],[10,10,131.5,8,152.45,0],[10,4,151.85,7,141.2,0],[10,6,133.65,2,146.65,0],[11,1,94.2,3,111.15,0],[11,5,130.45,10,111.8,0],[11,9,94.9,4,136.7,0],[11,8,115.45,6,95.35,0],[11,7,133.4,2,117.8,0],[12,3,107.05,10,139.75,0],[12,4,142.55,1,90.8,0],[12,6,105.3,5,68.75,0],[12,2,120.8,9,130.4,0],[12,7,127.75,8,129.75,0],[13,4,82.1,3,153.05,0],[13,10,105.4,6,157.05,0],[13,1,126,2,111.35,0],[13,5,107.4,7,112.85,0],[13,9,146.9,8,103.1,0],[14,3,114.75,6,113.95,0],[14,2,113.7,4,161.55,0],[14,7,141.45,10,114.8,0],[14,8,121.15,1,134.65,0],[14,9,130.9,5,98.3,0],[15,4,155.1,9,122.95,1],[15,1,136.4,3,118.95,1],[15,7,119.8,8,131.5,1],[15,6,152.4,10,160.9,1],[15,2,123.25,5,118.9,1],[16,4,137.75,1,97.55,1],[16,3,95.5,9,117.4,1],[16,8,93.85,10,97.6,1],[16,7,109.65,2,151.3,1],[16,6,122.2,5,160.65,1]]},"2020":{"m":{"{0B1D5FDC-6D9A-4265-B6D3-DAF1B89D1D95}":"Justin Rickert","{0F5F2FE6-4091-4528-A294-34C6E9CDCAEC}":"Daniel Rowe","{3352828D-55B1-4CE0-A69D-A2C3FC157D5E}":"Timothy  Wilinsky","{3D005716-4B9A-421A-B82B-D38CF7E9FE1E}":"Jake Mangels","{436E913A-7758-459F-8A55-3FB561E78E52}":"Ryan Brewington","{76D87239-68F0-4066-9B6B-AB4CAE09C66D}":"ryan bird","{7C0061C6-C08A-4F46-8D8B-A603F36B263A}":"Justin Barnes","{AA84C5C6-4DD4-460E-BF25-19B5645223CF}":"nick orphan","{AEA88FDA-D4AB-4BE8-A7FF-FB8FA9AA4A3E}":"Andrew Gutkowski","{D4797238-2F25-4B13-801F-1F1315072CF0}":"Nick Lapchak"},"t":{"1":{"o":"{3D005716-4B9A-421A-B82B-D38CF7E9FE1E}","n":"No Remorse","f":5},"2":{"o":"{7C0061C6-C08A-4F46-8D8B-A603F36B263A}","n":"The Pain Train","f":7},"3":{"o":"{76D87239-68F0-4066-9B6B-AB4CAE09C66D}","n":"The Birdman","f":10},"4":{"o":"{3352828D-55B1-4CE0-A69D-A2C3FC157D5E}","n":"Kill 'Em All","f":3},"5":{"o":"{D4797238-2F25-4B13-801F-1F1315072CF0}","n":"Can of Whoop A$$","f":8},"6":{"o":"{436E913A-7758-459F-8A55-3FB561E78E52}","n":"Deflated Balls","f":2},"7":{"o":"{AA84C5C6-4DD4-460E-BF25-19B5645223CF}","n":"The Mighty Orphans","f":9},"8":{"o":"{0F5F2FE6-4091-4528-A294-34C6E9CDCAEC}","n":"The Virtual Machine","f":6},"9":{"o":"{0B1D5FDC-6D9A-4265-B6D3-DAF1B89D1D95}","n":"CinderellaStory ...OuttaNowhere","f":4},"10":{"o":"{AEA88FDA-D4AB-4BE8-A7FF-FB8FA9AA4A3E}","n":"Big Viktory","f":1}},"g":[[1,9,116.15,2,113.9,0],[1,10,94.75,8,126.8,0],[1,6,190.1,4,178.2,0],[1,7,111.15,1,129.2,0],[1,5,141.9,3,141.55,0],[2,2,120.15,8,169,0],[2,4,126.6,9,130.2,0],[2,1,131.4,10,117.15,0],[2,3,138.45,6,172,0],[2,5,142.95,7,133.4,0],[3,4,164.3,2,123.05,0],[3,8,146.4,1,93.85,0],[3,9,167.05,3,120.7,0],[3,10,128.85,5,127.5,0],[3,6,142.25,7,144.55,0],[4,2,108.7,1,180.8,0],[4,3,98.4,4,107.05,0],[4,5,124.25,8,128.75,0],[4,7,123.95,9,128.8,0],[4,6,160.4,10,130.3,0],[5,3,111.2,2,93.95,0],[5,1,129.8,5,139.4,0],[5,4,138.7,7,106.9,0],[5,8,114.55,6,148.05,0],[5,9,118.9,10,144.85,0],[6,2,93.6,5,84.9,0],[6,7,86.6,3,134.1,0],[6,6,144.95,1,82.55,0],[6,10,123.1,4,92.7,0],[6,9,140.65,8,111.15,0],[7,7,147.25,2,119.05,0],[7,5,107,6,145.7,0],[7,3,143.8,10,142.65,0],[7,1,98.8,9,126.8,0],[7,4,190.9,8,108.8,0],[8,2,83.4,6,103.95,0],[8,10,122.35,7,96.1,0],[8,9,134.8,5,149,0],[8,8,116.85,3,97.4,0],[8,4,146.55,1,126.45,0],[9,10,101.05,2,118.35,0],[9,6,125.6,9,112.5,0],[9,7,106,8,110.8,0],[9,5,109.35,4,193.05,0],[9,3,120.7,1,97.8,0],[10,2,148.7,9,90.05,0],[10,8,109.85,10,117.6,0],[10,4,137.05,6,97.35,0],[10,1,100.5,7,109.95,0],[10,3,100.65,5,103.5,0],[11,8,98.05,2,103,0],[11,9,149.9,4,128.25,0],[11,10,122.2,1,141.55,0],[11,6,114.75,3,127.7,0],[11,7,115.7,5,144.2,0],[12,2,149.05,4,186.5,0],[12,1,97.85,8,85.85,0],[12,3,127.1,9,156.1,0],[12,5,105.45,10,135.95,0],[12,7,138.7,6,112.1,0],[13,1,143.55,2,124.75,0],[13,4,148.05,3,140.8,0],[13,8,151.9,5,141.25,0],[13,9,109.3,7,145.15,0],[13,10,151.35,6,107.35,0],[14,2,102.6,3,99.15,0],[14,5,97.2,1,91.8,0],[14,7,146.25,4,168.7,0],[14,6,137.2,8,100.95,0],[14,10,139.6,9,153.65,0],[15,4,133.35,10,140.9,1],[15,6,144.05,9,131.3,1],[15,5,85.5,8,128.9,1],[15,1,152.25,7,95.6,1],[15,3,143.4,2,147.15,1],[16,6,116.15,10,152.95,1],[16,4,162.85,9,135.85,1],[16,8,122.7,1,142.55,1],[16,5,102.7,2,131.8,1],[16,7,139.65,3,109.75,1]]},"2021":{"m":{"{0B1D5FDC-6D9A-4265-B6D3-DAF1B89D1D95}":"Justin Rickert","{0F5F2FE6-4091-4528-A294-34C6E9CDCAEC}":"Daniel Rowe","{2D7A8C94-B4D5-45A5-BA8C-94B4D565A587}":"Matt Yancoskie","{3352828D-55B1-4CE0-A69D-A2C3FC157D5E}":"Timothy  Wilinsky","{3D005716-4B9A-421A-B82B-D38CF7E9FE1E}":"Jake Mangels","{436E913A-7758-459F-8A55-3FB561E78E52}":"Ryan Brewington","{76D87239-68F0-4066-9B6B-AB4CAE09C66D}":"ryan bird","{7C0061C6-C08A-4F46-8D8B-A603F36B263A}":"Justin Barnes","{AEA88FDA-D4AB-4BE8-A7FF-FB8FA9AA4A3E}":"Andrew Gutkowski","{D4797238-2F25-4B13-801F-1F1315072CF0}":"Nick Lapchak"},"t":{"1":{"o":"{3D005716-4B9A-421A-B82B-D38CF7E9FE1E}","n":"No Remorse","f":3},"2":{"o":"{7C0061C6-C08A-4F46-8D8B-A603F36B263A}","n":"The Pain Train","f":6},"3":{"o":"{76D87239-68F0-4066-9B6B-AB4CAE09C66D}","n":"The Birdman","f":9},"4":{"o":"{3352828D-55B1-4CE0-A69D-A2C3FC157D5E}","n":"Kill 'Em All","f":1},"5":{"o":"{D4797238-2F25-4B13-801F-1F1315072CF0}","n":"Can of Whoop A$$","f":8},"6":{"o":"{436E913A-7758-459F-8A55-3FB561E78E52}","n":"Deflated Balls","f":4},"7":{"o":"{2D7A8C94-B4D5-45A5-BA8C-94B4D565A587}","n":"EZ Victory","f":7},"8":{"o":"{0F5F2FE6-4091-4528-A294-34C6E9CDCAEC}","n":"The Virtual Machine","f":2},"9":{"o":"{0B1D5FDC-6D9A-4265-B6D3-DAF1B89D1D95}","n":"CinderellaStory ...OuttaNowhere","f":5},"10":{"o":"{AEA88FDA-D4AB-4BE8-A7FF-FB8FA9AA4A3E}","n":"Big Viktory","f":10}},"g":[[1,3,143.65,2,138.95,0],[1,6,138.95,9,99.25,0],[1,7,152.45,1,114.4,0],[1,4,146.65,8,126.55,0],[1,5,166.7,10,114.75,0],[2,2,158.5,9,137.25,0],[2,1,152.7,3,90.75,0],[2,8,103.6,6,188.65,0],[2,10,114.55,7,153.4,0],[2,5,109.25,4,142.55,0],[3,1,135.7,2,123,0],[3,9,150.1,8,97.75,0],[3,3,122.1,10,125.5,0],[3,6,98.6,5,144,0],[3,7,96.7,4,132.05,0],[4,2,146.35,8,140.15,0],[4,10,115.3,1,118,0],[4,5,109.65,9,144.45,0],[4,4,106.8,3,106.6,0],[4,7,156.7,6,118.3,0],[5,10,119.55,2,177.4,0],[5,8,144.25,5,134.75,0],[5,1,190,4,121.85,0],[5,9,159.55,7,124.65,0],[5,3,104.15,6,112.45,0],[6,2,125.65,5,114.5,0],[6,4,164.55,10,131.75,0],[6,7,119.35,8,149.85,0],[6,6,143.4,1,108.85,0],[6,3,148.45,9,119.2,0],[7,4,156.2,2,151.25,0],[7,5,139.8,7,127.5,0],[7,10,130.95,6,112.85,0],[7,8,110.4,3,96.2,0],[7,1,138.9,9,137,0],[8,2,132.95,7,72.7,0],[8,6,127.15,4,117.55,0],[8,3,97.5,5,145.1,0],[8,9,148.2,10,144.7,0],[8,1,94.35,8,95.6,0],[9,6,101.7,2,97.4,0],[9,7,66.4,3,102.45,0],[9,4,138.2,9,104.95,0],[9,5,124.8,1,105,0],[9,10,111.5,8,115.15,0],[10,2,110.5,3,115.7,0],[10,9,111.7,6,128.9,0],[10,1,98.85,7,89.1,0],[10,8,158.3,4,129.6,0],[10,10,155.55,5,102.75,0],[11,9,100.25,2,131.65,0],[11,3,102.1,1,157.1,0],[11,6,94.25,8,209.95,0],[11,7,111.75,10,112.95,0],[11,4,138.75,5,129.45,0],[12,2,102.9,1,126.75,0],[12,8,107.3,9,116.9,0],[12,10,106.85,3,113.4,0],[12,5,105.55,6,136.45,0],[12,4,144.65,7,96.5,0],[13,8,159.8,2,127.9,0],[13,1,182.05,10,131.25,0],[13,9,97.65,5,113.95,0],[13,3,96.95,4,125.05,0],[13,6,97.9,7,131.95,0],[14,2,108.35,10,118.85,0],[14,5,153.8,8,162.7,0],[14,4,162.25,1,146.95,0],[14,7,111.25,9,166.8,0],[14,6,109.7,3,86.55,0],[15,4,186.5,6,121,1],[15,8,148.95,1,98.9,1],[15,2,92.5,5,66.3,1],[15,9,84.9,10,83.95,1],[15,3,75.25,7,84.65,1],[16,4,133,8,129.55,1],[16,1,189.4,6,114.5,1],[16,2,132.3,9,160.55,1],[16,5,73.85,7,122.05,1],[16,10,77.55,3,130,1]]},"2022":{"m":{"{0B1D5FDC-6D9A-4265-B6D3-DAF1B89D1D95}":"Justin Rickert","{0F5F2FE6-4091-4528-A294-34C6E9CDCAEC}":"Daniel Rowe","{2D7A8C94-B4D5-45A5-BA8C-94B4D565A587}":"Matt Yancoskie","{3352828D-55B1-4CE0-A69D-A2C3FC157D5E}":"Timothy  Wilinsky","{3D005716-4B9A-421A-B82B-D38CF7E9FE1E}":"Jake Mangels","{436E913A-7758-459F-8A55-3FB561E78E52}":"Ryan Brewington","{76D87239-68F0-4066-9B6B-AB4CAE09C66D}":"ryan bird","{7C0061C6-C08A-4F46-8D8B-A603F36B263A}":"Justin Barnes","{AEA88FDA-D4AB-4BE8-A7FF-FB8FA9AA4A3E}":"Andrew Gutkowski","{D4797238-2F25-4B13-801F-1F1315072CF0}":"Nick Lapchak"},"t":{"1":{"o":"{3D005716-4B9A-421A-B82B-D38CF7E9FE1E}","n":"No Remorse","f":5},"2":{"o":"{7C0061C6-C08A-4F46-8D8B-A603F36B263A}","n":"Pain Train","f":9},"3":{"o":"{76D87239-68F0-4066-9B6B-AB4CAE09C66D}","n":"Bird Man","f":4},"4":{"o":"{3352828D-55B1-4CE0-A69D-A2C3FC157D5E}","n":"Kill Em All","f":3},"5":{"o":"{D4797238-2F25-4B13-801F-1F1315072CF0}","n":"Can of Whoop A$$","f":1},"6":{"o":"{436E913A-7758-459F-8A55-3FB561E78E52}","n":"Deflated Balls","f":10},"7":{"o":"{2D7A8C94-B4D5-45A5-BA8C-94B4D565A587}","n":"EZ Victory","f":7},"8":{"o":"{0F5F2FE6-4091-4528-A294-34C6E9CDCAEC}","n":"Virtual Machine","f":8},"9":{"o":"{0B1D5FDC-6D9A-4265-B6D3-DAF1B89D1D95}","n":"CinderellaStory OuttaNowhere","f":2},"10":{"o":"{AEA88FDA-D4AB-4BE8-A7FF-FB8FA9AA4A3E}","n":"Big Viktory","f":6}},"g":[[1,2,139.05,5,165.3,0],[1,3,167.65,8,100.85,0],[1,7,134.95,4,153.7,0],[1,6,130.7,10,102.6,0],[1,1,79.85,9,126.95,0],[2,5,144.85,8,91.05,0],[2,4,168.55,2,159.35,0],[2,10,102.2,3,113.9,0],[2,9,163.15,7,153.5,0],[2,1,136.15,6,135.9,0],[3,4,110.9,5,112.7,0],[3,8,128.6,10,146.35,0],[3,2,143.3,9,130.85,0],[3,3,124.9,1,105.2,0],[3,7,86.9,6,82.45,0],[4,5,155.55,10,91.7,0],[4,9,165.35,4,132.55,0],[4,1,186.85,8,125.5,0],[4,6,89.2,2,77.7,0],[4,7,151.2,3,117.55,0],[5,9,138.9,5,120.05,0],[5,10,157.9,1,143.8,0],[5,4,133.2,6,104,0],[5,8,139.65,7,158.3,0],[5,2,91.1,3,118.4,0],[6,5,147,1,94.9,0],[6,6,107.55,9,125.95,0],[6,7,96.5,10,115.65,0],[6,3,136.75,4,106.8,0],[6,2,117.8,8,96.55,0],[7,6,149.85,5,128.55,0],[7,1,132.9,7,110.65,0],[7,9,104,3,134.4,0],[7,10,74.4,2,122.3,0],[7,4,148.75,8,96.25,0],[8,5,100.85,7,186.3,0],[8,3,154.55,6,91.8,0],[8,2,115.1,1,135.2,0],[8,8,149,9,149.3,0],[8,4,125.35,10,138,0],[9,3,129.2,5,145.35,0],[9,7,113.05,2,110.05,0],[9,6,114.05,8,141.95,0],[9,1,123.15,4,132.8,0],[9,9,133.95,10,89.55,0],[10,5,97.4,2,110.55,0],[10,8,77.8,3,156.05,0],[10,4,154.75,7,118.45,0],[10,10,129.75,6,92.65,0],[10,9,105.75,1,134.3,0],[11,8,166,5,173.15,0],[11,2,121.25,4,119.05,0],[11,3,114.95,10,130.55,0],[11,7,109.35,9,105.55,0],[11,6,98.15,1,126.1,0],[12,5,114.6,4,162.8,0],[12,10,119.35,8,122.25,0],[12,9,114,2,127.15,0],[12,1,133.1,3,117.75,0],[12,6,94.65,7,118.3,0],[13,10,145.2,5,157.2,0],[13,4,167.45,9,107.7,0],[13,8,136.7,1,120.1,0],[13,2,73.85,6,99.2,0],[13,3,143.45,7,105.85,0],[14,5,126.25,9,125.55,0],[14,1,132.9,10,99.3,0],[14,6,86.15,4,134.5,0],[14,7,107.25,8,138.95,0],[14,3,85.65,2,97.6,0],[15,5,142.3,1,110.9,0],[15,4,130.25,10,115.3,0],[15,9,148.4,2,112.05,0],[15,8,165.25,7,107.25,0],[15,3,126.8,6,108.95,0],[16,4,110.1,9,140,1],[16,5,121.9,3,84.55,1],[16,1,152.75,7,97.65,1],[16,2,100.45,10,107.75,1],[16,8,161.5,6,101.4,1],[17,5,83.2,9,73.7,1],[17,4,173.3,3,137.1,1],[17,1,145.2,10,131.85,1],[17,7,124.1,8,54.8,1],[17,2,113.55,6,46.3,1]]},"2023":{"m":{"{01608705-941A-4E10-B450-07DAB332E17D}":"John Burke","{0B1D5FDC-6D9A-4265-B6D3-DAF1B89D1D95}":"Justin Rickert","{0F5F2FE6-4091-4528-A294-34C6E9CDCAEC}":"Daniel Rowe","{3352828D-55B1-4CE0-A69D-A2C3FC157D5E}":"Timothy  Wilinsky","{3D005716-4B9A-421A-B82B-D38CF7E9FE1E}":"Jake Mangels","{436E913A-7758-459F-8A55-3FB561E78E52}":"Ryan Brewington","{76D87239-68F0-4066-9B6B-AB4CAE09C66D}":"ryan bird","{7C0061C6-C08A-4F46-8D8B-A603F36B263A}":"Justin Barnes","{98AA23B2-2985-4837-B06D-5D7BBAB0AF9F}":"Ryan Krum","{AEA88FDA-D4AB-4BE8-A7FF-FB8FA9AA4A3E}":"Andrew Gutkowski","{D4797238-2F25-4B13-801F-1F1315072CF0}":"Nick Lapchak"},"t":{"1":{"o":"{3D005716-4B9A-421A-B82B-D38CF7E9FE1E}","n":"No Remorse","f":10},"2":{"o":"{7C0061C6-C08A-4F46-8D8B-A603F36B263A}","n":"Pain Train","f":7},"3":{"o":"{76D87239-68F0-4066-9B6B-AB4CAE09C66D}","n":"Bird Man","f":6},"4":{"o":"{3352828D-55B1-4CE0-A69D-A2C3FC157D5E}","n":"Kill Em All","f":1},"5":{"o":"{D4797238-2F25-4B13-801F-1F1315072CF0}","n":"Can of Whoop A$$","f":3},"6":{"o":"{436E913A-7758-459F-8A55-3FB561E78E52}","n":"Deflated Balls","f":8},"7":{"o":"{98AA23B2-2985-4837-B06D-5D7BBAB0AF9F}","n":"Executioners","f":5},"8":{"o":"{0F5F2FE6-4091-4528-A294-34C6E9CDCAEC}","n":"Virtual Machine","f":4},"9":{"o":"{0B1D5FDC-6D9A-4265-B6D3-DAF1B89D1D95}","n":"CinderellaStory OuttaNowhere","f":9},"10":{"o":"{AEA88FDA-D4AB-4BE8-A7FF-FB8FA9AA4A3E}","n":"Big Viktory","f":2}},"g":[[1,10,121.6,9,92.35,0],[1,5,101.2,4,123.8,0],[1,8,103.8,1,95.9,0],[1,2,116.85,3,121.8,0],[1,7,129.15,6,92.75,0],[2,9,106.85,4,111.15,0],[2,1,130.4,10,139.6,0],[2,3,105.35,5,123.6,0],[2,6,185.55,8,121.65,0],[2,7,116.35,2,119.75,0],[3,1,150.25,9,123.35,0],[3,4,143.4,3,93.65,0],[3,10,115.8,6,202.7,0],[3,5,119.55,7,135.8,0],[3,8,182.3,2,93.7,0],[4,9,140.75,3,180.95,0],[4,6,87.25,1,112.35,0],[4,7,123.1,4,136.4,0],[4,2,101.8,10,162.1,0],[4,8,86.25,5,116.15,0],[5,6,132.75,9,146.15,0],[5,3,121.3,7,136.4,0],[5,1,128.55,2,109.5,0],[5,4,133.2,8,152.35,0],[5,10,162.25,5,83.5,0],[6,9,91,7,97.75,0],[6,2,137.15,6,157.15,0],[6,8,133.7,3,95.2,0],[6,5,118.85,1,83.55,0],[6,10,114.65,4,157.9,0],[7,2,89.1,9,117.1,0],[7,7,174.9,8,146.6,0],[7,6,94.55,5,109.15,0],[7,3,119.2,10,136.95,0],[7,1,110.65,4,128.9,0],[8,9,111.9,8,126.6,0],[8,5,114.3,2,109,0],[8,10,152,7,143.05,0],[8,4,178.4,6,132.8,0],[8,1,107.8,3,148.7,0],[9,5,119.85,9,112.05,0],[9,8,95.8,10,133.7,0],[9,2,118.05,4,116.85,0],[9,7,73.95,1,129.7,0],[9,6,90.8,3,108.75,0],[10,9,92.1,10,101.75,0],[10,4,173.95,5,141.1,0],[10,1,100.25,8,181,0],[10,3,91.45,2,121.55,0],[10,6,150.75,7,88.05,0],[11,4,83.15,9,155.8,0],[11,10,120.75,1,110.5,0],[11,5,132.45,3,119.7,0],[11,8,114.7,6,132.3,0],[11,2,85.2,7,148.9,0],[12,9,150.5,1,125.4,0],[12,3,134.9,4,144.85,0],[12,6,137.2,10,161.55,0],[12,7,95.6,5,125.65,0],[12,2,129.4,8,110.7,0],[13,3,122.4,9,92.25,0],[13,1,129.8,6,85.9,0],[13,4,184.25,7,114.5,0],[13,10,109.95,2,161.65,0],[13,5,112.4,8,175.05,0],[14,9,108.25,6,106.2,0],[14,7,155.8,3,106.45,0],[14,2,103.05,1,139.85,0],[14,8,115.6,4,145.55,0],[14,5,102,10,98.95,0],[15,7,131.35,9,75.45,0],[15,6,81.1,2,80.75,0],[15,3,115.4,8,123.25,0],[15,1,95.6,5,146.9,0],[15,4,156.8,10,99.35,0],[16,4,126.45,8,105.35,1],[16,10,160.85,5,145.35,1],[16,7,128.8,6,122.25,1],[16,1,127.05,3,145.7,1],[16,9,85.85,2,124.35,1],[17,4,174.35,10,118.55,1],[17,5,118.5,8,106.25,1],[17,7,154.15,3,122.2,1],[17,6,58.25,2,122.9,1],[17,1,142.75,9,166.15,1]]},"2024":{"m":{"{01608705-941A-4E10-B450-07DAB332E17D}":"John Burke","{0B1D5FDC-6D9A-4265-B6D3-DAF1B89D1D95}":"Justin Rickert","{0F5F2FE6-4091-4528-A294-34C6E9CDCAEC}":"Daniel Rowe","{3352828D-55B1-4CE0-A69D-A2C3FC157D5E}":"Timothy  Wilinsky","{3D005716-4B9A-421A-B82B-D38CF7E9FE1E}":"Jake Mangels","{436E913A-7758-459F-8A55-3FB561E78E52}":"Ryan Brewington","{456843D6-67EB-4616-ABDF-377A94E3AF29}":"Ryan Bird","{7C0061C6-C08A-4F46-8D8B-A603F36B263A}":"Justin Barnes","{98AA23B2-2985-4837-B06D-5D7BBAB0AF9F}":"Ryan Krum","{AEA88FDA-D4AB-4BE8-A7FF-FB8FA9AA4A3E}":"Andrew Gutkowski","{D4797238-2F25-4B13-801F-1F1315072CF0}":"Nick Lapchak"},"t":{"1":{"o":"{3D005716-4B9A-421A-B82B-D38CF7E9FE1E}","n":"No Remorse","f":4},"2":{"o":"{7C0061C6-C08A-4F46-8D8B-A603F36B263A}","n":"The Pain Train","f":1},"3":{"o":"{456843D6-67EB-4616-ABDF-377A94E3AF29}","n":"Birdman","f":5},"4":{"o":"{3352828D-55B1-4CE0-A69D-A2C3FC157D5E}","n":"Kill Em All","f":2},"5":{"o":"{D4797238-2F25-4B13-801F-1F1315072CF0}","n":"Can of Whoop A$$","f":7},"6":{"o":"{436E913A-7758-459F-8A55-3FB561E78E52}","n":"Deflated Balls","f":8},"7":{"o":"{98AA23B2-2985-4837-B06D-5D7BBAB0AF9F}","n":"Executioners","f":3},"8":{"o":"{0F5F2FE6-4091-4528-A294-34C6E9CDCAEC}","n":"Virtual Machine","f":9},"9":{"o":"{0B1D5FDC-6D9A-4265-B6D3-DAF1B89D1D95}","n":"CinderellaStory OuttaNowhere","f":10},"10":{"o":"{AEA88FDA-D4AB-4BE8-A7FF-FB8FA9AA4A3E}","n":"Big Viktory","f":6}},"g":[[1,10,147,9,149.45,0],[1,5,130.2,4,145.4,0],[1,8,108.05,1,124.55,0],[1,2,118.75,3,84.85,0],[1,7,116.5,6,97,0],[2,9,84.15,4,85.05,0],[2,1,150.7,10,142.4,0],[2,3,137.45,5,122.1,0],[2,6,148.05,8,62.95,0],[2,7,139.35,2,195.05,0],[3,1,161.45,9,99.35,0],[3,4,125.4,3,134.9,0],[3,10,135.35,6,129.65,0],[3,5,96.15,7,144.35,0],[3,8,82.6,2,95.2,0],[4,9,73.9,3,107.85,0],[4,6,121.2,1,136.95,0],[4,7,94.95,4,115.45,0],[4,2,128.15,10,102.55,0],[4,8,128.4,5,146.85,0],[5,6,111.1,9,82.2,0],[5,3,149.95,7,110.45,0],[5,1,122.9,2,162.75,0],[5,4,155.45,8,124.4,0],[5,10,90.9,5,141.5,0],[6,9,145.95,7,103.15,0],[6,2,153.15,6,155.3,0],[6,8,120.4,3,111.65,0],[6,5,112.7,1,144.35,0],[6,10,116.9,4,134.25,0],[7,2,124.2,9,104.2,0],[7,7,125.05,8,144.5,0],[7,6,126.8,5,126.9,0],[7,3,84.1,10,115.05,0],[7,1,80.5,4,129.6,0],[8,9,138,8,96.3,0],[8,5,136.8,2,133.55,0],[8,10,127.65,7,150.45,0],[8,4,136.9,6,117.6,0],[8,1,139.15,3,123.5,0],[9,5,131.15,9,132.3,0],[9,8,120.15,10,158.9,0],[9,2,106.55,4,120.2,0],[9,7,129.95,1,118.85,0],[9,6,128.8,3,121.65,0],[10,9,98,10,113.85,0],[10,4,161.65,5,92.7,0],[10,1,100.2,8,129.65,0],[10,3,106.3,2,139.2,0],[10,6,90.4,7,115.1,0],[11,4,159.65,9,118.5,0],[11,10,167.95,1,114.85,0],[11,5,135.9,3,88.55,0],[11,8,81.65,6,98.7,0],[11,2,151.8,7,160.7,0],[12,9,65.6,1,126.45,0],[12,3,140.45,4,119.45,0],[12,6,173.6,10,162.1,0],[12,7,141.55,5,117.35,0],[12,2,98.35,8,116.25,0],[13,3,131.25,9,108.2,0],[13,1,140.7,6,122.75,0],[13,4,150.6,7,142.65,0],[13,10,138.8,2,134.05,0],[13,5,105.35,8,169.95,0],[14,9,85.8,6,100.55,0],[14,7,160,3,105.2,0],[14,2,173,1,135.55,0],[14,8,115.65,4,194.25,0],[14,5,119.1,10,126.95,0],[15,7,218.9,9,101.55,0],[15,6,130.35,2,212.6,0],[15,3,81.65,8,135.2,0],[15,1,126.6,5,125.5,0],[15,4,91.8,10,102.45,0],[16,4,152.95,1,147.9,1],[16,2,194.2,7,147,1],[16,10,162.6,6,122.7,1],[16,8,104.25,3,109.7,1],[16,5,142.5,9,90.95,1],[17,4,122.55,2,137.55,1],[17,7,151.9,1,119,1],[17,10,121.25,3,138.3,1],[17,6,157.4,5,185.45,1],[17,8,162.1,9,54.4,1]]},"2025":{"m":{"{01608705-941A-4E10-B450-07DAB332E17D}":"John Burke","{0B1D5FDC-6D9A-4265-B6D3-DAF1B89D1D95}":"Justin Rickert","{0F5F2FE6-4091-4528-A294-34C6E9CDCAEC}":"Daniel Rowe","{3352828D-55B1-4CE0-A69D-A2C3FC157D5E}":"Timothy  Wilinsky","{3D005716-4B9A-421A-B82B-D38CF7E9FE1E}":"Jake Mangels","{436E913A-7758-459F-8A55-3FB561E78E52}":"Ryan Brewington","{456843D6-67EB-4616-ABDF-377A94E3AF29}":"Ryan Bird","{7C0061C6-C08A-4F46-8D8B-A603F36B263A}":"Justin Barnes","{98AA23B2-2985-4837-B06D-5D7BBAB0AF9F}":"Ryan Krum","{AEA88FDA-D4AB-4BE8-A7FF-FB8FA9AA4A3E}":"Andrew Gutkowski","{D4797238-2F25-4B13-801F-1F1315072CF0}":"Nick Lapchak"},"t":{"1":{"o":"{3D005716-4B9A-421A-B82B-D38CF7E9FE1E}","n":"No Remorse","f":7},"2":{"o":"{7C0061C6-C08A-4F46-8D8B-A603F36B263A}","n":"The Pain Train","f":5},"3":{"o":"{456843D6-67EB-4616-ABDF-377A94E3AF29}","n":"Birdman","f":10},"4":{"o":"{3352828D-55B1-4CE0-A69D-A2C3FC157D5E}","n":"Kill Em All","f":1},"5":{"o":"{D4797238-2F25-4B13-801F-1F1315072CF0}","n":"Can of Whoop A$$","f":2},"6":{"o":"{436E913A-7758-459F-8A55-3FB561E78E52}","n":"Deflated Balls","f":6},"7":{"o":"{98AA23B2-2985-4837-B06D-5D7BBAB0AF9F}","n":"Executioners","f":4},"8":{"o":"{0F5F2FE6-4091-4528-A294-34C6E9CDCAEC}","n":"Virtual Machine","f":8},"9":{"o":"{0B1D5FDC-6D9A-4265-B6D3-DAF1B89D1D95}","n":"CinderellaStory OuttaNowhere","f":3},"10":{"o":"{AEA88FDA-D4AB-4BE8-A7FF-FB8FA9AA4A3E}","n":"Big Viktory","f":9}},"g":[[1,10,117.8,9,133.95,0],[1,5,124.9,4,133.1,0],[1,8,99.7,1,107.55,0],[1,2,114.95,3,92.1,0],[1,7,138.3,6,108.3,0],[2,9,126.75,4,149.25,0],[2,1,116.95,10,100.1,0],[2,3,120.05,5,169.8,0],[2,6,114.2,8,122.35,0],[2,7,113.2,2,173.05,0],[3,1,135.2,9,146.15,0],[3,4,122.3,3,171,0],[3,10,128.15,6,93.05,0],[3,5,106.55,7,122.05,0],[3,8,77.6,2,108.6,0],[4,9,129.85,3,110.9,0],[4,6,150.9,1,115.85,0],[4,7,107.8,4,128.6,0],[4,2,133.45,10,110.5,0],[4,8,120.35,5,162.55,0],[5,6,127.9,9,95.1,0],[5,3,152.05,7,150.1,0],[5,1,144.25,2,123.2,0],[5,4,178,8,121.8,0],[5,10,112.55,5,132.9,0],[6,9,194.3,7,130.05,0],[6,2,108.95,6,128.6,0],[6,8,116.5,3,105.85,0],[6,5,121.55,1,110.25,0],[6,10,90.55,4,141.55,0],[7,2,136.1,9,167.45,0],[7,7,156.8,8,127.55,0],[7,6,121.2,5,94.3,0],[7,3,122.3,10,81,0],[7,1,85.5,4,136,0],[8,9,90.45,8,130.55,0],[8,5,175.4,2,117.9,0],[8,10,113.45,7,155.3,0],[8,4,130.95,6,147.15,0],[8,1,64.8,3,128.15,0],[9,5,127.25,9,172.05,0],[9,8,135.5,10,120.3,0],[9,2,100.95,4,137.1,0],[9,7,121.05,1,115.4,0],[9,6,135.3,3,135.05,0],[10,9,157.15,10,100.6,0],[10,4,124.65,5,145.9,0],[10,1,145.45,8,106.2,0],[10,3,102.45,2,127,0],[10,6,101,7,186.85,0],[11,4,116.8,9,135.85,0],[11,10,133.25,1,106.45,0],[11,5,107.8,3,109.15,0],[11,8,105.45,6,78.25,0],[11,2,82.75,7,150.1,0],[12,9,136.15,1,85.95,0],[12,3,157.5,4,139.2,0],[12,6,79.75,10,92.45,0],[12,7,133.55,5,149.35,0],[12,2,129.5,8,124.25,0],[13,3,128.95,9,145.3,0],[13,1,138.9,6,67.25,0],[13,4,131.15,7,106.25,0],[13,10,116.25,2,133,0],[13,5,67.15,8,149.3,0],[14,9,114.3,6,134.8,0],[14,7,138.55,3,82.4,0],[14,2,109.45,1,109.7,0],[14,8,141.15,4,133,0],[14,5,114.45,10,134.35,0],[15,7,123,9,155.7,0],[15,6,140.9,2,147.35,0],[15,3,79.65,8,125.7,0],[15,1,146.9,5,164.4,0],[15,4,139.25,10,126.45,0],[16,9,110.75,5,170.5,1],[16,4,125.35,7,98.75,1],[16,2,208.4,8,139.2,1],[16,6,123.3,3,90.55,1],[16,1,124.2,10,93,1],[17,4,131.65,5,92.15,1],[17,9,121.3,7,110.9,1],[17,2,153.05,6,99.3,1],[17,8,100.65,1,115.95,1],[17,3,54.7,10,134.2,1]]}},"map":{}}</script>
+<script>
+const $=s=>document.querySelector(s);let db=JSON.parse($('#db').textContent);db.s=db.s||{};db.map=db.map||{};
+const esc=s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const key=id=>db.map[id]?'n:'+db.map[id]:id;
+const heat=t=>`hsl(${Math.round(Math.max(0,Math.min(1,t))*125)} 62% 84%)`;
+const f1=x=>x.toFixed(1),f3=x=>x.toFixed(3).replace(/^0/,'');
+let names,G,SEAS,T,P,H,F,TABS,cur='st';
+function build(){names={};G=[];T={};P={};H={};F={};SEAS=Object.keys(db.s).sort();
+ SEAS.forEach(y=>{const S=db.s[y];T[y]={};
+  for(const id in S.m)names[key(id)]=db.map[id]||S.m[id]||id;
+  for(const tid in S.t){const t=S.t[tid],k=key(t.o);if(!names[k])names[k]=db.map[t.o]||t.o;T[y][tid]={k,n:t.n,f:t.f};(F[k]=F[k]||{})[y]=t.f;(P[k]=P[k]||{w:0,l:0,t:0,pf:0,pa:0,ss:new Set,ex:0,sos:0,sn:0,gp:0}).ss.add(y)}
+  (S.g||[]).forEach(([wk,h,hs,a,as,po])=>{const A=T[y][h],B=T[y][a];if(!A||!B||(!hs&&!as))return;G.push({y,wk,po,a:A.k,as:hs,an:A.n,b:B.k,bs:as,bn:B.n})})});
+ // records
+ const R={};G.forEach(g=>{[[g.a,g.b,g.as,g.bs],[g.b,g.a,g.bs,g.as]].forEach(([x,o,s,os])=>{const h=H[x]=H[x]||{},c=h[o]=h[o]||{w:0,l:0,t:0};s>os?c.w++:s<os?c.l++:c.t++;
+  if(!g.po){const p=P[x],r=(R[g.y]=R[g.y]||{})[x]=R[g.y][x]||{w:0,g:0,W:0,L:0,T:0,pf:0,pa:0};p.pf+=s;p.pa+=os;r.pf+=s;r.pa+=os;r.g++;if(s>os){p.w++;r.w++;r.W++}else if(s<os){p.l++;r.L++}else{p.t++;r.w+=.5;r.T++}}})});
+ window.RC=R;
+ // SOS
+ window.SOS={};G.filter(g=>!g.po).forEach(g=>{[[g.a,g.b,g.as,g.bs],[g.b,g.a,g.bs,g.as]].forEach(([x,o,s,os])=>{const ro=R[g.y][o];if(ro.g<2)return;const res=os>s?1:os==s?.5:0,v=(ro.w-res)/(ro.g-1);const q=(SOS[x]=SOS[x]||{})[g.y]=(SOS[x][g.y]||{s:0,n:0});q.s+=v;q.n++;const p=P[x];p.sos+=v;p.sn++})});
+ // luck (all-play)
+ const wk={};G.filter(g=>!g.po).forEach(g=>{((wk[g.y+'|'+g.wk]=wk[g.y+'|'+g.wk]||[])).push([g.a,g.as,g.bs],[g.b,g.bs,g.as])});
+ for(const w in wk){const L=wk[w],n=L.length;if(n<3)continue;L.forEach(([k,s,os])=>{let b=0;L.forEach(([k2,s2])=>{if(k2!==k||s2!==s){if(s2<s)b++;else if(s2==s)b+=.5}});b-=0;P[k].ex+=b/(n-1);P[k].gp++})}
+}
+const ranked=()=>Object.keys(P).sort((a,b)=>pct(b)-pct(a));
+const pct=k=>{const p=P[k],g=p.w+p.l+p.t;return g?(p.w+p.t/2)/g:0};
+function tbl(h,rows,cls=''){return `<table class="${cls}"><thead><tr>${h.map(x=>`<th>${x}</th>`).join('')}</tr></thead><tbody>${rows.map(r=>`<tr>${r.map(x=>Array.isArray(x)?`<td style="background:${x[1]}">${x[0]}</td>`:`<td>${x}</td>`).join('')}</tr>`).join('')}</tbody></table>`}
+const card=(t,n,b)=>`<div class="card"><h2>${t}</h2>${n?`<div class="note">${n}</div>`:''}${b}</div>`;
+const nm=k=>esc(names[k]||k);
+function vStandings(){const r=ranked();
+ return card('🏆 Career Standings','Regular-season games only (playoffs excluded). Sorted by winning percentage (ties count as half a win).',
+ tbl(['#','Manager','Seasons','W','L','T','Win %','PF','PA'],r.map((k,i)=>{const p=P[k];return [i+1,'<b>'+nm(k)+'</b>',p.ss.size,p.w,p.l,p.t,[f3(pct(k)),heat((pct(k)-.3)/.4)],f1(p.pf),f1(p.pa)]})))}
+function vH2H(){const r=ranked();return card('⚔️ Career Head-to-Heads','Row manager’s W-L(-T) against column manager, all games including playoffs. Green = row manager dominates; red = column manager dominates.',
+ `<div style="overflow:auto">`+tbl(['Manager',...r.map(nm)],r.map(a=>[nm(a),...r.map(b=>{if(a==b)return '—';const c=(H[a]||{})[b];if(!c)return '';const g=c.w+c.l+c.t;return [`${c.w}-${c.l}${c.t?'-'+c.t:''}`,heat((c.w+c.t/2)/g)]})]),'mx')+'</div>')}
+function vSOS(){const r=ranked(),all=r.map(k=>P[k].sn?P[k].sos/P[k].sn:0).filter(x=>x),lo=Math.min(...all),hi=Math.max(...all);const sc=v=>1-(v-lo)/((hi-lo)||1);
+ return card('🧭 Career Strength of Schedule','For each game, the opponent’s season win % <i>excluding their game against you</i>, averaged over the season (regular season). Higher = harder schedule (shown in red); lower = easier (green). Career = average across all games.',
+ `<div style="overflow:auto">`+tbl(['Manager',...SEAS,'Career'],r.map(k=>[nm(k),...SEAS.map(y=>{const q=(SOS[k]||{})[y];return q?[f3(q.s/q.n),heat(sc(q.s/q.n))]:''}),P[k].sn?[`<b>${f3(P[k].sos/P[k].sn)}</b>`,heat(sc(P[k].sos/P[k].sn))]:'']),'mx')+'</div>')}
+function vRec(){const r=ranked();return card('📅 Career Regular Season Records','W-L-T by season (regular season). Shading shows winning percentage.',`<div style="overflow:auto">`+tbl(['Manager',...SEAS,'Career'],r.map(k=>[nm(k),...SEAS.map(y=>{const c=(RC[y]||{})[k];return c?[`${c.W}-${c.L}${c.T?'-'+c.T:''}`,heat((c.w/c.g-.25)/.5)]:''}),`<b>${P[k].w}-${P[k].l}${P[k].t?'-'+P[k].t:''}</b>`]),'mx')+'</div>')}
+function top5(rows,lab,heads,cells){return `<div class="card"><h2>${lab}</h2>`+tbl(['#','Manager',...heads,'Season / Week'],rows.slice(0,5).map((x,i)=>[i+1,`<b>${nm(x.k)}</b><div class="sub">${esc(x.t||'')}</div>`,...cells(x),`${x.y} · Wk ${x.wk}${x.po?' (playoffs)':''}${x.o?`<div class="sub">${x.o}</div>`:''}`]),'ns')+'</div>'}
+function vWeekly(){const sides=[];G.forEach(g=>{sides.push({k:g.a,t:g.an,s:g.as,y:g.y,wk:g.wk,po:g.po,o:'vs '+nm(g.b)},{k:g.b,t:g.bn,s:g.bs,y:g.y,wk:g.wk,po:g.po,o:'vs '+nm(g.a)})});
+ const pl=sides.filter(x=>x.s>0),hi=[...pl].sort((a,b)=>b.s-a.s),lo=[...pl].sort((a,b)=>a.s-b.s);
+ const gm=G.filter(g=>g.as!=g.bs).map(g=>{const w=g.as>g.bs;return{k:w?g.a:g.b,t:w?g.an:g.bn,m:Math.abs(g.as-g.bs),ws:Math.max(g.as,g.bs),ls:Math.min(g.as,g.bs),y:g.y,wk:g.wk,po:g.po,o:`over ${nm(w?g.b:g.a)} (${esc(w?g.bn:g.an)})`}});
+ const bl=[...gm].sort((a,b)=>b.m-a.m),cl=[...gm].sort((a,b)=>a.m-b.m);
+ const hl={},wk={};G.filter(g=>!g.po&&(g.as>0||g.bs>0)).forEach(g=>{(wk[g.y+'|'+g.wk]=wk[g.y+'|'+g.wk]||[]).push([g.a,g.as],[g.b,g.bs])});
+ for(const w in wk){const L=wk[w],y=w.split('|')[0],mx=Math.max(...L.map(x=>x[1])),mn=Math.min(...L.map(x=>x[1]));L.forEach(([k,v])=>{const c=((hl[k]=hl[k]||{})[y]=hl[k][y]||{h:0,l:0});if(v==mx)c.h++;if(v==mn)c.l++})}
+ const r=ranked(),tt=k=>Object.values(hl[k]||{}).reduce((a,c)=>({h:a.h+c.h,l:a.l+c.l}),{h:0,l:0});
+ const mxc=card('📈 Weekly High & Low Score Counts','Each cell shows <b>high-score weeks / low-score weeks</b> for that season (regular season only; the highest and lowest scorer in the league each week). Green = more high than low weeks; red = more low than high.',`<div style="overflow:auto">`+tbl(['Manager',...SEAS,'High Total','Low Total'],r.map(k=>{const t=tt(k);return [nm(k),...SEAS.map(y=>{const c=(hl[k]||{})[y];return c?[`${c.h} / ${c.l}`,heat(.5+(c.h-c.l)/8)]:''}),`<b>${t.h}</b>`,`<b>${t.l}</b>`]}),'mx')+'</div>');
+ return `<div class="g2">${top5(hi,'🔥 Top 5 High Scores',['Score'],x=>[f1(x.s)])}${top5(lo,'🥶 Top 5 Low Scores',['Score'],x=>[f1(x.s)])}</div>`+top5(bl,'💥 Top 5 Blowouts',['Winner Score','Loser Score','Margin'],x=>[f1(x.ws),f1(x.ls),`<b>${f1(x.m)}</b>`])+top5(cl,'😰 Top 5 Nailbiters',['Winner Score','Loser Score','Margin'],x=>[f1(x.ws),f1(x.ls),`<b>${f1(x.m)}</b>`])+mxc}
+function vFin(){const r=Object.keys(P),av=k=>{const v=Object.values(F[k]||{}).filter(x=>x);return v.length?v.reduce((a,b)=>a+b,0)/v.length:99};r.sort((a,b)=>av(a)-av(b));const mx={};SEAS.forEach(y=>mx[y]=Math.max(...Object.values(T[y]).map(t=>t.f||0),2));
+ return card('🥇 Career Final Finishes','Final position from each season’s final standings (playoff outcome included). Sorted by average finish.',`<div style="overflow:auto">`+tbl(['Manager',...SEAS,'Avg','🏆','Top 3'],r.map(k=>{const v=Object.values(F[k]||{});return [nm(k),...SEAS.map(y=>{const f=(F[k]||{})[y];return f?[f,heat(1-(f-1)/(mx[y]-1))]:''}),`<b>${av(k)<99?f1(av(k)):'-'}</b>`,v.filter(x=>x==1).length,v.filter(x=>x>0&&x<=3).length]}),'mx')+'</div>')}
+function dyn(){const o={};Object.keys(P).forEach(k=>{let s=0,t=0,p=0;for(const y in F[k]||{}){const f=F[k][y];if(!f)continue;const N=Object.keys(T[y]).length;s+=100*(N-f)/Math.max(N-1,1)+(f==1?40:f==2?20:f==3?10:0);if(f==1)t++;if(f<=3)p++}o[k]={s,t,p}});return o}
+function vDyn(){const d=dyn(),r=Object.keys(d).sort((a,b)=>d[b].s-d[a].s),m=d[r[0]]?.s||1;
+ return card('👑 Dynasty Rankings','<b>Rationale:</b> every season earns up to 100 points from its final-standings finish, scaled by league size (1st = 100, last = 0). Bonuses reward podiums: +40 champion, +20 runner-up, +10 third. Dynasty score = sum across all seasons, so sustained excellence beats one-hit wonders. Wins/points are not used; only final finish.',
+ tbl(['#','Manager','Dynasty score','Titles','Top 3','Seasons','Avg score / season'],r.map((k,i)=>[i+1,'<b>'+nm(k)+'</b>',[`<b>${f1(d[k].s)}</b>`,heat(d[k].s/m)],d[k].t,d[k].p,P[k].ss.size,f1(d[k].s/P[k].ss.size)])))}
+function vLuck(){const r=Object.keys(P).filter(k=>P[k].gp).sort((a,b)=>(P[b].w+P[b].t/2-P[b].ex)-(P[a].w+P[a].t/2-P[a].ex));
+ return card('🍀 Luck Rankings','<b>Rationale:</b> each week, every team’s score is compared with every other team’s score (“all-play”). Expected wins = share of the league you would have beaten that week (ties = ½), summed over regular-season weeks. Luck = actual wins − expected wins. Positive = schedule favored you; negative = you were unlucky.',
+ tbl(['#','Manager','Actual W','Expected W','Luck (wins)','Luck / season'],r.map((k,i)=>{const a=P[k].w+P[k].t/2,l=a-P[k].ex;return [i+1,'<b>'+nm(k)+'</b>',a,f1(P[k].ex),`<span class="${l>=0?'pos':'neg'}">${l>0?'+':''}${f1(l)}</span>`,f1(l/P[k].ss.size)]})))}
+function vRiv(){const M={};G.forEach(g=>{const [x,y]=[g.a,g.b].sort(),id=x+'||'+y,m=M[id]=M[id]||{x,y,g:0,wx:0,wy:0,t:0,po:0,cl:0,mg:0};m.g++;m.mg+=Math.abs(g.as-g.bs);if(g.po)m.po++;if(Math.abs(g.as-g.bs)<10)m.cl++;const xs=g.a==x?g.as:g.bs,ys=g.a==x?g.bs:g.as;xs>ys?m.wx++:xs<ys?m.wy++:m.t++});
+ const r=Object.values(M).filter(m=>m.g>=3).map(m=>({...m,sc:m.g-Math.abs(m.wx-m.wy)+2*m.po+.5*m.cl})).sort((a,b)=>b.sc-a.sc).slice(0,15);
+ return card('🔥 All-Time Rivalries','<b>Rationale:</b> Rivalry score = games played − win-differential (balanced series score higher) + 2 per playoff meeting + 0.5 per game decided by under 10 points. Minimum 3 meetings.',
+ tbl(['#','Rivalry','Series','Games','Playoff meetings','Close games','Avg margin','Score'],r.map((m,i)=>[i+1,`<b>${nm(m.x)}</b> vs <b>${nm(m.y)}</b>`,`${m.wx}-${m.wy}${m.t?'-'+m.t:''}`,m.g,m.po,m.cl,f1(m.mg/m.g),`<b>${f1(m.sc)}</b>`])))}
+function vData(){const ids={};SEAS.forEach(y=>{for(const i in db.s[y].m)ids[i]=db.s[y].m[i]});Object.values(db.s).forEach(S=>{for(const t in S.t)ids[S.t[t].o]=ids[S.t[t].o]||S.t[t].o});
+ return card('🧑‍💼 Manager Mapping & Data','',`<p>Use <b>📥 Import JSON</b> in the header to load one or more ESPN JSON files (season data you import overwrites that season), and <b>💾 Download Dashboard</b> to save a copy with all data permanently embedded.</p>
+ <h3>Canonical manager mapping</h3><p class="sub">One line per ESPN member ID: <code>ID = Manager Name</code>. Give the same name to several IDs to merge them into one manager.</p>
+ <textarea id="mp">${esc(Object.keys(ids).map(i=>i+' = '+(db.map[i]||ids[i])).join('\n'))}</textarea><p><button class="act" onclick="applyMap()">Apply mapping</button></p>
+ <h3>Seasons loaded</h3><p>${SEAS.join(', ')||'None yet'}</p>`)}
+TABS=[['st','🏆','Standings',vStandings],['h2','⚔️','Head-to-Head',vH2H],['so','🧭','Schedule Strength',vSOS],['rc','📅','Season Records',vRec],['wk','⚡','Weekly Records',vWeekly],['fi','🥇','Finishes',vFin],['dy','👑','Dynasty',vDyn],['lu','🍀','Luck',vLuck],['ri','🔥','Rivalries',vRiv],['da','🧑‍💼','Managers & Data',vData]];
+function render(){build();$('#nav').innerHTML=TABS.map(t=>`<button class="${t[0]==cur?'on':''}" onclick="cur='${t[0]}';render()">${t[1]} ${t[2]}</button>`).join('');
+ const t=TABS.find(x=>x[0]==cur);$('#app').innerHTML=(!SEAS.length&&cur!='da')?card('Welcome','','<p>No league data yet. Use <b>📥 Import JSON</b> in the header to import your ESPN JSON files.</p>'):t[3]();
+ $('#sub').textContent=SEAS.length?`ESPN Fantasy Football · ${SEAS[0]}–${SEAS[SEAS.length-1]} · ${SEAS.length} seasons`:'ESPN Fantasy Football · all-time';
+ }
+function ingest(j){let n=0;(Array.isArray(j)?j:[j]).forEach(o=>{if(!o||!o.seasonId)return;const S=db.s[o.seasonId]=db.s[o.seasonId]||{m:{},t:{},g:[]};n++;
+ if(o.members){S.m={};o.members.forEach(m=>S.m[m.id]=((m.firstName||'')+' '+(m.lastName||'')).trim()||m.displayName||m.id)}
+ if(o.teams){S.t={};o.teams.forEach(t=>{const own=t.primaryOwner||(t.owners||[])[0];S.t[t.id]={o:own,n:t.name||((t.location||'')+' '+(t.nickname||'')).trim()||('Team '+t.id),f:t.rankCalculatedFinal||t.playoffSeed||0}})}
+ if(o.schedule){const cnt=o.settings?.scheduleSettings?.matchupPeriodCount;S.g=o.schedule.filter(g=>g.home&&g.away&&g.home.totalPoints!=null&&g.away.totalPoints!=null).map(g=>[g.matchupPeriodId,g.home.teamId,g.home.totalPoints,g.away.teamId,g.away.totalPoints,(g.playoffTierType&&g.playoffTierType!=='NONE')||(cnt&&g.matchupPeriodId>cnt)?1:0])}
+ if(o.settings?.scheduleSettings&&!o.schedule&&o.status){}});return n}
+$('#fi').onchange=imp;
+async function imp(e){let n=0,bad=0;for(const f of e.target.files){try{n+=ingest(JSON.parse(await f.text()))}catch(x){bad++}}render();$('#toast').textContent=`Imported ${n} season record(s) from ${e.target.files.length} file(s)${bad?`, ${bad} unreadable`:''}. Download the dashboard to keep it.`}
+function applyMap(){const m={};$('#mp').value.split('\n').forEach(l=>{const i=l.indexOf('=');if(i>0){const id=l.slice(0,i).trim(),nmv=l.slice(i+1).trim();if(id&&nmv)m[id]=nmv}});db.map=m;render()}
+function save(){const c=document.documentElement.cloneNode(true);c.querySelector('#db').textContent=JSON.stringify(db).replace(/</g,'\\u003c');c.querySelector('#app').innerHTML='';c.querySelector('#nav').innerHTML='';c.querySelector('#toast').textContent='';
+ const a=document.createElement('a');a.href=URL.createObjectURL(new Blob(['<!DOCTYPE html>\n'+c.outerHTML],{type:'text/html'}));a.download='fantasy-league-dashboard.html';a.click()}
+document.addEventListener('click',e=>{const th=e.target.closest('th'),t=th&&th.closest('table');if(!t||t.classList.contains('ns')||th.textContent.trim()=='#')return;
+ const hs=[...th.parentNode.children],i=hs.indexOf(th),tb=t.tBodies[0],rows=[...tb.rows];
+ const val=r=>{const x=(r.cells[i]?r.cells[i].textContent:'').trim().replace(/\s+/g,' ');let m;if(!x||x=='—')return null;
+  if(m=x.match(/^(\d+)-(\d+)(?:-(\d+))?$/)){const w=+m[1],l=+m[2],q=+(m[3]||0);return (w+q/2)/((w+l+q)||1)}
+  if(m=x.match(/^(\d+) \/ (\d+)$/))return +m[1]-+m[2];
+  return /^[+-]?[\d.,]*\d$/.test(x)?parseFloat(x.replace(/[+,]/g,'')):x.toLowerCase()};
+ const vs=new Map(rows.map(r=>[r,val(r)])),num=rows.some(r=>typeof vs.get(r)=='number');
+ const dir=th.dataset.dir?-th.dataset.dir:(num?-1:1);hs.forEach(h=>delete h.dataset.dir);th.dataset.dir=dir;
+ rows.sort((a,b)=>{const x=vs.get(a),y=vs.get(b);if(x===null&&y===null)return 0;if(x===null)return 1;if(y===null)return -1;
+  if(typeof x!=typeof y)return typeof x=='number'?-1:1;return (typeof x=='number'?x-y:x.localeCompare(y))*dir});
+ rows.forEach(r=>tb.appendChild(r));if(hs[0].textContent.trim()=='#')rows.forEach((r,k)=>r.cells[0].textContent=k+1)});
+render();
+</script>
+</body></html>
