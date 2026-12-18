@@ -672,6 +672,7 @@ forwardConsole(window.console, (line) => realParent.postMessage({ type: 'console
 :root{--bg:#f4f7fb;--card:#fff;--ink:#1d2b3a;--mut:#6b7a8c;--g:#1f7a4d;--o:#e8833a;--n:#243b5a;--line:#e3e9f1}
 *{box-sizing:border-box}body{margin:0;background:linear-gradient(180deg,#e9f3ee,var(--bg) 260px);color:var(--ink);font:14px/1.45 system-ui,Segoe UI,Roboto,sans-serif}
 header{display:flex;align-items:center;gap:14px;padding:20px 28px;background:linear-gradient(100deg,var(--g),#2f9e6a 60%,#7cc49a);color:#fff;border-bottom:5px solid var(--o)}
+.pb{border:1px solid var(--line);border-top:4px solid var(--o);border-radius:12px;padding:14px 18px;background:#fcfdfd;margin-top:14px}.pb h3{margin:0 0 4px;font-size:22px;color:var(--n)}.pbg{display:grid;grid-template-columns:repeat(auto-fit,minmax(340px,1fr));gap:4px 32px}.pbg h4{margin:14px 0 2px;font-size:11px;text-transform:uppercase;letter-spacing:.07em;color:var(--g);border-bottom:1px solid var(--line);padding-bottom:3px}.pb .r{display:flex;justify-content:space-between;gap:12px;padding:5px 0;border-bottom:1px dashed var(--line)}.pb .r span{color:var(--mut)}.pb .r b{text-align:right;font-weight:600}.pbsel{padding:8px 12px;border:1px solid var(--line);border-radius:8px;font:inherit;font-size:15px;min-width:240px}
 .fi{width:100%;padding:8px 10px;border:1px solid var(--line);border-radius:8px;font:inherit}.hb{margin-left:auto;display:flex;gap:10px;align-items:center;flex-wrap:wrap}.hbtn{background:#fff;color:var(--g);border:0;border-radius:8px;padding:9px 14px;cursor:pointer;font:inherit;font-weight:700;box-shadow:0 2px 6px #0003}.hbtn:hover{background:#fff3e6;color:var(--o)}#toast{font-size:12px;max-width:260px;text-align:right}header h1{margin:0;font-size:24px}header small{opacity:.9}
 nav{display:flex;flex-wrap:wrap;gap:6px;padding:12px 28px;background:#fff;border-bottom:1px solid var(--line);position:sticky;top:0;z-index:5}
 nav button{border:1px solid var(--line);background:#f7faf9;border-radius:20px;padding:7px 13px;cursor:pointer;font:inherit;color:var(--n)}
@@ -702,7 +703,7 @@ const esc=s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;',
 const key=id=>db.map[id]?'n:'+db.map[id]:id;
 const heat=t=>`hsl(${Math.round(Math.max(0,Math.min(1,t))*125)} 62% 84%)`;
 const f1=x=>x.toFixed(1),f3=x=>x.toFixed(3).replace(/^0/,'');
-let names,G,SEAS,T,P,H,F,TABS,cur='st';
+let names,G,SEAS,T,P,H,F,TABS,cur='dy';
 function build(){names={};G=[];T={};P={};H={};F={};SEAS=Object.keys(db.s).sort();
  SEAS.forEach(y=>{const S=db.s[y];T[y]={};
   for(const id in S.m)names[key(id)]=db.map[id]||S.m[id]||id;
@@ -720,20 +721,21 @@ function build(){names={};G=[];T={};P={};H={};F={};SEAS=Object.keys(db.s).sort()
 }
 const ranked=()=>Object.keys(P).sort((a,b)=>pct(b)-pct(a));
 const pct=k=>{const p=P[k],g=p.w+p.l+p.t;return g?(p.w+p.t/2)/g:0};
-function tbl(h,rows,cls=''){return `<table class="${cls}"><thead><tr>${h.map(x=>`<th>${x}</th>`).join('')}</tr></thead><tbody>${rows.map(r=>`<tr>${r.map(x=>Array.isArray(x)?`<td style="background:${x[1]}">${x[0]}</td>`:`<td>${x}</td>`).join('')}</tr>`).join('')}</tbody></table>`}
+function tbl(h,rows,cls=''){return `<table class="${cls}"><thead><tr>${h.map((x,i)=>`<th${i==0&&/\bma\b/.test(cls)?' data-dir="1"':''}>${x}</th>`).join('')}</tr></thead><tbody>${rows.map(r=>`<tr>${r.map(x=>Array.isArray(x)?`<td style="background:${x[1]}">${x[0]}</td>`:`<td>${x}</td>`).join('')}</tr>`).join('')}</tbody></table>`}
 const card=(t,n,b)=>`<div class="card"><h2>${t}</h2>${n?`<div class="note">${n}</div>`:''}${b}</div>`;
 const dtitle=()=>db.title||'SMGFFL League History';
 function setTitle(v){db.title=v.trim();$('h1').textContent=document.title=dtitle()}
+const abc=a=>[...a].sort((x,y)=>(names[x]||x).localeCompare(names[y]||y));
 const nm=k=>esc(names[k]||k);
 function vStandings(){const r=ranked();
  return card('🏆 Career Standings','Regular-season games only (playoffs excluded). Sorted by winning percentage (ties count as half a win).',
  tbl(['#','Manager','Seasons','W','L','T','Win %','PF','PA'],r.map((k,i)=>{const p=P[k];return [i+1,'<b>'+nm(k)+'</b>',p.ss.size,p.w,p.l,p.t,[f3(pct(k)),heat((pct(k)-.3)/.4)],f1(p.pf),f1(p.pa)]})))}
-function vH2H(){const r=ranked();return card('⚔️ Career Head-to-Heads','Row manager’s W-L(-T) against column manager, all games including playoffs. Green = row manager dominates; red = column manager dominates.',
- `<div style="overflow:auto">`+tbl(['Manager',...r.map(nm)],r.map(a=>[nm(a),...r.map(b=>{if(a==b)return '—';const c=(H[a]||{})[b];if(!c)return '';const g=c.w+c.l+c.t;return [`${c.w}-${c.l}${c.t?'-'+c.t:''}`,heat((c.w+c.t/2)/g)]})]),'mx')+'</div>')}
-function vSOS(){const r=ranked(),all=r.map(k=>P[k].sn?P[k].sos/P[k].sn:0).filter(x=>x),lo=Math.min(...all),hi=Math.max(...all);const sc=v=>1-(v-lo)/((hi-lo)||1);
- return card('🧭 Career Strength of Schedule','For each game, the opponent’s season win % <i>excluding their game against you</i>, averaged over the season (regular season). Higher = harder schedule (shown in red); lower = easier (green). Career = average across all games.',
- `<div style="overflow:auto">`+tbl(['Manager',...SEAS,'Career'],r.map(k=>[nm(k),...SEAS.map(y=>{const q=(SOS[k]||{})[y];return q?[f3(q.s/q.n),heat(sc(q.s/q.n))]:''}),P[k].sn?[`<b>${f3(P[k].sos/P[k].sn)}</b>`,heat(sc(P[k].sos/P[k].sn))]:'']),'mx')+'</div>')}
-function vRec(){const r=ranked();return card('📅 Career Regular Season Records','W-L-T by season (regular season). Shading shows winning percentage.',`<div style="overflow:auto">`+tbl(['Manager',...SEAS,'Career'],r.map(k=>[nm(k),...SEAS.map(y=>{const c=(RC[y]||{})[k];return c?[`${c.W}-${c.L}${c.T?'-'+c.T:''}`,heat((c.w/c.g-.25)/.5)]:''}),`<b>${P[k].w}-${P[k].l}${P[k].t?'-'+P[k].t:''}</b>`]),'mx')+'</div>')}
+function vH2H(){const r=abc(ranked());return card('⚔️ Career Head-to-Heads','Row manager’s W-L(-T) against column manager, all games including playoffs. Green = row manager dominates; red = column manager dominates.',
+ `<div style="overflow:auto">`+tbl(['Manager',...r.map(nm)],r.map(a=>[nm(a),...r.map(b=>{if(a==b)return '—';const c=(H[a]||{})[b];if(!c)return '';const g=c.w+c.l+c.t;return [`${c.w}-${c.l}${c.t?'-'+c.t:''}`,heat((c.w+c.t/2)/g)]})]),'mx ma')+'</div>')}
+function vSOS(){const r=abc(ranked()),all=r.map(k=>P[k].sn?P[k].sos/P[k].sn:0).filter(x=>x),lo=Math.min(...all),hi=Math.max(...all);const sc=v=>1-(v-lo)/((hi-lo)||1);
+ return card('🧭 Strength of Schedule','For each game, the opponent’s season win % <i>excluding their game against you</i>, averaged over the season (regular season). Higher = harder schedule (shown in red); lower = easier (green). Career = average across all games.',
+ `<div style="overflow:auto">`+tbl(['Manager',...SEAS,'Career'],r.map(k=>[nm(k),...SEAS.map(y=>{const q=(SOS[k]||{})[y];return q?[f3(q.s/q.n),heat(sc(q.s/q.n))]:''}),P[k].sn?[`<b>${f3(P[k].sos/P[k].sn)}</b>`,heat(sc(P[k].sos/P[k].sn))]:'']),'mx ma')+'</div>')}
+function vRec(){const r=abc(ranked());return card('📅 Regular Season Records','W-L-T by season (regular season). Shading shows winning percentage.',`<div style="overflow:auto">`+tbl(['Manager',...SEAS,'Career'],r.map(k=>[nm(k),...SEAS.map(y=>{const c=(RC[y]||{})[k];return c?[`${c.W}-${c.L}${c.T?'-'+c.T:''}`,heat((c.w/c.g-.25)/.5)]:''}),`<b>${P[k].w}-${P[k].l}${P[k].t?'-'+P[k].t:''}</b>`]),'mx ma')+'</div>')}
 function top5(rows,lab,heads,cells){return `<div class="card"><h2>${lab}</h2>`+tbl(['#','Manager',...heads,'Season / Week'],rows.slice(0,5).map((x,i)=>[i+1,`<b>${nm(x.k)}</b><div class="sub">${esc(x.t||'')}</div>`,...cells(x),`${x.y} · Wk ${x.wk}${x.po?' (playoffs)':''}${x.o?`<div class="sub">${x.o}</div>`:''}`]),'ns')+'</div>'}
 function vWeekly(){const sides=[];G.forEach(g=>{sides.push({k:g.a,t:g.an,s:g.as,y:g.y,wk:g.wk,po:g.po,o:'vs '+nm(g.b)},{k:g.b,t:g.bn,s:g.bs,y:g.y,wk:g.wk,po:g.po,o:'vs '+nm(g.a)})});
  const pl=sides.filter(x=>x.s>0),hi=[...pl].sort((a,b)=>b.s-a.s),lo=[...pl].sort((a,b)=>a.s-b.s);
@@ -758,16 +760,16 @@ function vDraft(){const ys=SEAS.filter(y=>(db.s[y].d||[]).length);
  const none='<p>Needs boxscore (<code>mBoxscore</code>) data with player points.</p>';
  return card('🎯 Draft Slot vs. Final Finish','Draft slot = a team’s first overall pick number. Each cell shows <b>slot → final finish</b> (final standings). Green = finished better than the slot suggests; red = worse.',`<div style="overflow:auto">`+tbl(['Manager',...ys,'Avg slot','Avg finish'],r.map(k=>{const v=ys.map(y=>(ce[k]||{})[y]).filter(Boolean),av=i=>v.length?f1(v.reduce((a,c)=>a+c[i],0)/v.length):'';return [nm(k),...ys.map(y=>{const c=(ce[k]||{})[y];return c?[`${c[0]} → ${c[1]||'-'}`,heat(.5+(c[0]-c[1])/(2*N))]:''}),av(0),av(1)]}),'mx')+'</div>')
  +card('📍 Draft Slot Results','Average final finish for every draft position, all seasons.',tbl(['Slot','Seasons','Avg finish','Titles'],Object.keys(sl).map(Number).sort((a,b)=>a-b).map(k=>{const v=sl[k],a=v.reduce((x,y)=>x+y,0)/v.length;return [k,v.length,[f1(a),heat(1-(a-1)/(N-1))],v.filter(x=>x==1).length]}),'ns'))
- +`<div class="g2">`+(pk.length?rt('💎 Top 5 Draft-Day Steals','Value = draft pick number − rank in points among that season’s drafted players (bigger = bigger steal).',H6,[...pk].sort((a,b)=>b.v-a.v).slice(0,5).map(row))+rt('🪦 Top 5 Bust Mounts','Highest picks who finished far down the points ranking.',H6,[...pk].sort((a,b)=>a.v-b.v).slice(0,5).map(row))+(kp.length?rt('🔑 Keeper Hall of Fame','Top keepers by points scored in the season kept.',H6,kp.sort((a,b)=>b.pts-a.pts).slice(0,5).map(row)):''):card('💎 Steals & Busts','',none))+`</div>`
+ +`<div class="g2">`+(pk.length?rt('💎 Top 5 Draft-Day Steals','Value = draft pick number − rank in points among that season’s drafted players (bigger = bigger steal).',H6,[...pk].sort((a,b)=>b.v-a.v).slice(0,5).map(row))+rt('🪦 Top 5 Draft-Day Busts','Highest picks who finished far down the points ranking.',H6,[...pk].sort((a,b)=>a.v-b.v).slice(0,5).map(row))+(kp.length?rt('🔑 Keeper Hall of Fame','Top keepers by points scored in the season kept.',H6,kp.sort((a,b)=>b.pts-a.pts).slice(0,5).map(row)):''):card('💎 Steals & Busts','',none))+`</div>`
  +(Object.keys(lg).length?rt('🏛️ Franchise Legends','Most starter points scored by one player for one manager (bench points excluded).',['Player','Manager','Seasons','Points'],Object.values(lg).sort((a,b)=>b.pts-a.pts).slice(0,10).map(x=>[`<b>${esc(x.p)}</b>`,nm(x.k),x.s.size,f1(x.pts)])):'')}
 function vBrk(){const U={};G.filter(g=>g.po==1&&g.sa&&g.sb&&g.as!=g.bs).forEach(g=>{const lo=Math.min(g.sa,g.sb),hi=Math.max(g.sa,g.sb),w=g.as>g.bs?g.sa:g.sb,q=U[lo+' v '+hi]=U[lo+' v '+hi]||{lo,hi,n:0,u:0,id:lo+' v '+hi};q.n++;if(lo!=hi&&w==hi)q.u++});
  const ur=Object.values(U).sort((a,b)=>a.lo-b.lo||a.hi-b.hi),dr=Object.keys(P).map(k=>{const ys=Object.keys(F[k]||{}).sort(),tt=ys.filter(y=>F[k][y]==1),last=tt[tt.length-1];return{k,t:tt.length,last,since:last?ys.filter(y=>y>last).length:ys.length}}).sort((a,b)=>b.since-a.since);
  const lp={};SEAS.forEach(y=>{const N=Object.keys(T[y]).length;Object.values(T[y]).forEach(t=>{if(N>1&&t.f==N)(lp[t.k]=lp[t.k]||[]).push(y)})});
  const at=(y,f)=>{const t=Object.values(T[y]).find(t=>t.f==f);return t?`<b>${nm(t.k)}</b><div class="sub">${esc(t.n)}</div>`:'-'},N=y=>Object.keys(T[y]).length;
- return card('🏅 Seed-vs-Seed Upset Rates','Winners-bracket playoff games only, using ESPN playoff seeds. An upset = the worse (higher-numbered) seed won.',tbl(['Matchup (seed)','Games','Upsets','Upset rate'],ur.map(q=>[q.id,q.n,q.u,[Math.round(100*q.u/q.n)+'%',heat(1-q.u/q.n)]]),'ns'))
- +`<div class="g2">`+card('⏳ Title Drought Counters','Seasons played since last championship (final standings #1).',tbl(['Manager','Titles','Last title','Seasons since'],dr.map(x=>[nm(x.k),x.t,x.last||'Never',[x.since,heat(1-Math.min(x.since,10)/10)]])))
+ return card('🏆 Championship Belt Lineage','Champion, runner-up and last place for every season, from final standings.',tbl(['Season','Champion 🏆','Runner-up','Last place 💩'],[...SEAS].reverse().map(y=>[y,at(y,1),at(y,2),at(y,N(y))]),'ns'))+`<div class="g2">`+card('⏳ Title Drought Counters','Seasons played since last championship (final standings #1).',tbl(['Manager','Titles','Last title','Seasons since'],dr.map(x=>[nm(x.k),x.t,x.last||'Never',[x.since,heat(1-Math.min(x.since,10)/10)]])))
  +card('💩 Last-Place Punishment Tracker','Last place in final standings.',tbl(['Manager','Times last','Seasons'],Object.keys(lp).sort((a,b)=>lp[b].length-lp[a].length).map(k=>[nm(k),lp[k].length,lp[k].join(', ')])))+`</div>`
- +card('🏆 Championship Belt Lineage','Champion, runner-up and last place for every season, from final standings.',tbl(['Season','Champion 🏆','Runner-up','Last place 💩'],[...SEAS].reverse().map(y=>[y,at(y,1),at(y,2),at(y,N(y))]),'ns'))}
+ +card('🏅 Seed-vs-Seed Upset Rates','Winners-bracket playoff games only, using ESPN playoff seeds. An upset = the worse (higher-numbered) seed won.',tbl(['Matchup (seed)','Games','Upsets','Upset rate'],ur.map(q=>[q.id,q.n,q.u,[Math.round(100*q.u/q.n)+'%',heat(1-q.u/q.n)]]),'ns'))
+ }
 let rA,rB;
 function vCards(){const r=ranked();if(r.length<2)return card('🤝 Rivalry Cards','','<p>Import data with at least two managers.</p>');
  if(!P[rA])rA=r[0];if(!P[rB]||rB==rA)rB=r.find(k=>k!=rA);
@@ -782,8 +784,59 @@ function vCards(){const r=ranked();if(r.length<2)return card('🤝 Rivalry Cards
 function benchCard(){if(!G.some(g=>g.ab&&g.ab[0]>0))return card('🪑 Bench Warmer MVP','','<p>No bench data yet. Import ESPN boxscore JSON (<code>mBoxscore</code>) with roster entries.</p>');
  const fl=[];G.forEach(g=>{[[g.a,g.an,g.as,g.bs,g.ab],[g.b,g.bn,g.bs,g.as,g.bb]].forEach(([k,t,s,o,b])=>{if(b&&b[0]>0&&s<o&&s+b[0]>o)fl.push({k,t,y:g.y,wk:g.wk,p:b[1]||'Bench player',bp:b[0],gap:o-s})})});const tl={};fl.forEach(x=>tl[x.k]=(tl[x.k]||0)+1);
  return `<div class="g2">`+card('🪑 Bench Warmer MVP: Losses Flipped','A loss is “flipped” when the loser’s best single bench player, swapped into the lineup, would have beaten the winner (positions ignored).',tbl(['Manager','Flippable losses'],Object.keys(tl).sort((a,b)=>tl[b]-tl[a]).map(k=>[nm(k),tl[k]])))+rt('🪑 Top 5 Bench Heartbreaks','',['Manager','Bench player','Bench pts','Lost by','Season / Week'],fl.sort((a,b)=>b.bp-a.bp).slice(0,5).map(x=>[`<b>${nm(x.k)}</b><div class="sub">${esc(x.t)}</div>`,esc(x.p),f1(x.bp),f1(x.gap),`${x.y} · Wk ${x.wk}`]))+`</div>`}
-function vFin(){const r=Object.keys(P),av=k=>{const v=Object.values(F[k]||{}).filter(x=>x);return v.length?v.reduce((a,b)=>a+b,0)/v.length:99};r.sort((a,b)=>av(a)-av(b));const mx={};SEAS.forEach(y=>mx[y]=Math.max(...Object.values(T[y]).map(t=>t.f||0),2));
- return card('🥇 Career Final Finishes','Final position from each season’s final standings (playoff outcome included). Sorted by average finish.',`<div style="overflow:auto">`+tbl(['Manager',...SEAS,'Avg','🏆','Top 3'],r.map(k=>{const v=Object.values(F[k]||{});return [nm(k),...SEAS.map(y=>{const f=(F[k]||{})[y];return f?[f,heat(1-(f-1)/(mx[y]-1))]:''}),`<b>${av(k)<99?f1(av(k)):'-'}</b>`,v.filter(x=>x==1).length,v.filter(x=>x>0&&x<=3).length]}),'mx')+'</div>')}
+const ord=n=>n+(['th','st','nd','rd'][(n%100>10&&n%100<14)?0:(n%10<4?n%10:0)]);
+let pbSel;
+function vBests(){if(!G.length)return card('🏅 Personal Bests','','<p>No data yet. Import your league JSON files first.</p>');
+ const gs=[...G].sort((a,b)=>a.y<b.y?-1:a.y>b.y?1:a.wk-b.wk),M={};
+ gs.forEach(g=>{[[g.a,g.as,g.bs,g.b],[g.b,g.bs,g.as,g.a]].forEach(([k,s,o,op])=>{(M[k]=M[k]||[]).push({s,o,op,y:g.y,wk:g.wk,po:g.po})})});
+ const LK={},wm={};G.filter(g=>!g.po).forEach(g=>{(wm[g.y+'|'+g.wk]=wm[g.y+'|'+g.wk]||[]).push([g.a,g.as],[g.b,g.bs])});
+ for(const q in wm){const L=wm[q],y=q.split('|')[0],n=L.length;if(n<3)continue;const mx=Math.max(...L.map(z=>z[1]));
+  L.forEach(([k,s],i)=>{let b=0;L.forEach(([k2,s2],j)=>{if(j!=i){if(s2<s)b++;else if(s2==s)b+=.5}});const c=((LK[k]=LK[k]||{})[y]=LK[k][y]||{e:0,hi:0});c.e+=b/(n-1);if(s==mx)c.hi++})}
+ const pk=[];SEAS.forEach(y=>{const S=db.s[y];if(!(S.d||[]).length||!S.pt)return;const dr=S.d.map(p=>({pick:p[0],tid:p[1],pid:p[2],pts:S.pt[p[2]]||0})).filter(x=>T[y][x.tid]);[...dr].sort((a,b)=>b.pts-a.pts).forEach((x,i)=>x.rk=i+1);dr.forEach(x=>pk.push({k:T[y][x.tid].k,p:pn(y,x.pid),y,pick:x.pick,rk:x.rk,v:x.pick-x.rk}))});
+ const dy=dyn(),dro=Object.keys(dy).sort((a,b)=>dy[b].s-dy[a].s),wk=x=>`${x.y} Wk ${x.wk}`,rec=x=>`${x.W}-${x.L}${x.T?'-'+x.T:''}`,sg=v=>(v>0?'+':'')+f1(v),top=(a,f)=>[...a].sort(f)[0];
+ const all=abc(ranked());if(!P[pbSel])pbSel=all[0];
+ const cards=[pbSel].map(k=>{const L=(M[k]||[]).filter(x=>x.s>0||x.o>0),Fk=F[k]||{},ys=Object.keys(Fk).sort(),tt=ys.filter(y=>Fk[y]==1),fv=ys.map(y=>Fk[y]).filter(x=>x>0),bf=fv.length?Math.min(...fv):0,
+  sea=Object.keys(RC).filter(y=>RC[y][k]).map(y=>({y,...RC[y][k]})),bw=top(sea,(a,b)=>b.w/b.g-a.w/a.g||b.pf-a.pf),mp=top(sea,(a,b)=>b.pf-a.pf),sd=top(sea,(a,b)=>a.pa-b.pa),
+  ls=Object.keys(LK[k]||{}).filter(y=>RC[y]&&RC[y][k]).map(y=>({y,l:RC[y][k].w-LK[k][y].e,hi:LK[k][y].hi})),lu=top(ls,(a,b)=>b.l-a.l),ul=top(ls,(a,b)=>a.l-b.l),mh=top(ls,(a,b)=>b.hi-a.hi),
+  hs=top(L,(a,b)=>b.s-a.s),ws=top(L,(a,b)=>a.s-b.s),wins=L.filter(x=>x.s>x.o),bl=top(wins,(a,b)=>(b.s-b.o)-(a.s-a.o)),nw=top(wins,(a,b)=>(a.s-a.o)-(b.s-b.o)),hl=top(L.filter(x=>x.s<x.o),(a,b)=>b.s-a.s),
+  pg=L.filter(x=>x.po==1),pw=pg.filter(x=>x.s>x.o).length,pl=pg.filter(x=>x.s<x.o).length,pp=new Set(G.filter(g=>g.po==1&&(g.a==k||g.b==k)).map(g=>g.y)).size,p=P[k];
+  let c=0,best=0,end=null,lc=0,lbest=0,lend=null;L.forEach(x=>{if(x.s>x.o){c++;if(c>best){best=c;end=x}}else c=0;if(x.s<x.o){lc++;if(lc>lbest){lbest=lc;lend=x}}else lc=0});
+  let bi=null;for(let i=1;i<ys.length;i++){const a=Fk[ys[i-1]],b=Fk[ys[i]];if(a>0&&b>0&&a-b>(bi?bi.d:0))bi={d:a-b,a,b,y:ys[i]}}
+  const hh=Object.entries(H[k]||{}).filter(([o,x])=>x.w+x.l+x.t>=3).map(([o,x])=>({o,x,r:(x.w+x.t/2)/(x.w+x.l+x.t)})),vic=top(hh,(a,b)=>b.r-a.r),nem=top(hh,(a,b)=>a.r-b.r),hr=z=>z?`${nm(z.o)} (${z.x.w}-${z.x.l}${z.x.t?'-'+z.x.t:''})`:'-';
+  const kd=pk.filter(x=>x.k==k),st=top(kd,(a,b)=>b.v-a.v),bu=top(kd,(a,b)=>a.v-b.v),vs=x=>`${nm(x.op)} (${wk(x)})`,dp=x=>`${esc(x.p)} · pick #${x.pick}, #${x.rk} in points (${x.y})`;
+  const rows=['Career',
+   ['📒 Regular-season record',`${p.w}-${p.l}${p.t?'-'+p.t:''} · ${f3(pct(k))}`],
+   ['👑 Dynasty score',dy[k]?`${f1(dy[k].s)} (#${dro.indexOf(k)+1} of ${dro.length})`:'-'],
+   'Titles & finishes',
+   ['🏆 Championships',tt.length?`${tt.length} (${tt.join(', ')})`:'None yet'],
+   ['🥇 Best finish',bf?`${ord(bf)} (${ys.filter(y=>Fk[y]==bf).join(', ')})`:'-'],
+   ['🥉 Top-3 finishes',fv.filter(x=>x<=3).length],
+   ['🎟️ Playoff seasons',pp+' of '+ys.length],
+   ['🏟️ Playoff record',pg.length?`${pw}-${pl}`:'-'],
+   ['🚀 Biggest finish jump',bi?`${ord(bi.a)} → ${ord(bi.b)} (${bi.y})`:'-'],
+   'Best seasons',
+   ['📈 Best regular season',bw?`${rec(bw)} · ${f3(bw.w/bw.g)} (${bw.y})`:'-'],
+   ['🏈 Most points in a season',mp?`${f1(mp.pf)} (${mp.y})`:'-'],
+   ['🧱 Stingiest defense',sd?`${f1(sd.pa)} PA (${sd.y})`:'-'],
+   ['🍀 Luckiest season',lu?`${sg(lu.l)} wins vs. expected (${lu.y})`:'-'],
+   ['🌧️ Unluckiest season',ul?`${sg(ul.l)} wins vs. expected (${ul.y})`:'-'],
+   ['⭐ Most weekly high scores',mh&&mh.hi?`${mh.hi} in ${mh.y}`:'-'],
+   'Single games',
+   ['⚡ Highest weekly score',hs?`${f1(hs.s)} vs ${vs(hs)}`:'-'],
+   ['🥶 Lowest weekly score',ws?`${f1(ws.s)} vs ${vs(ws)}`:'-'],
+   ['💥 Biggest blowout win',bl?`${sg(bl.s-bl.o)} over ${vs(bl)}`:'-'],
+   ['😰 Narrowest win',nw?`${sg(nw.s-nw.o)} over ${vs(nw)}`:'-'],
+   ['💔 Highest-scoring loss',hl?`${f1(hl.s)} vs ${vs(hl)}`:'-'],
+   ['🔥 Longest win streak',best?`${best} games (through ${wk(end)})`:'-'],
+   ['🧊 Longest losing streak',lbest?`${lbest} games (through ${wk(lend)})`:'-'],
+   'Rivals (min. 3 games)',
+   ['😈 Favorite victim',hr(vic)],['👹 Nemesis',hr(nem)]];
+  if(pk.length)rows.push('Draft',['💎 Best draft steal',st?dp(st):'-'],['🪦 Worst draft bust',bu?dp(bu):'-']);
+  const gr=[];rows.forEach(r=>{if(typeof r=='string')gr.push(`<div><h4>${r}</h4>`);else gr[gr.length-1]+=`<div class="r"><span>${r[0]}</span><b>${r[1]}</b></div>`});
+  return `<div class="pb"><h3>🌟 ${nm(k)}</h3><div class="pbg">${gr.map(x=>x+'</div>').join('')}</div></div>`}).join('');
+ return card('🌟 Personal Bests','Each manager’s career highlights. Season stats use the regular season; single-game stats, playoff record and streaks include playoffs; finishes come from final standings. Luck = actual wins minus all-play expected wins. Draft steals/busts compare pick number with points rank among that season’s drafted players (needs draft and box-score data).',`<label><b>Select manager:</b> <select class="pbsel" onchange="pbSel=this.value;render()">${all.map(k=>`<option value="${esc(k)}"${k==pbSel?' selected':''}>${nm(k)}</option>`).join('')}</select></label>${cards}`)}
+function vFin(){const r=Object.keys(P),av=k=>{const v=Object.values(F[k]||{}).filter(x=>x);return v.length?v.reduce((a,b)=>a+b,0)/v.length:99};abc(r).forEach((k,i)=>r[i]=k);const mx={};SEAS.forEach(y=>mx[y]=Math.max(...Object.values(T[y]).map(t=>t.f||0),2));
+ return card('🥇 Final Finishes','Final position from each season’s final standings (playoff outcome included).',`<div style="overflow:auto">`+tbl(['Manager',...SEAS,'Avg','🏆','Top 3'],r.map(k=>{const v=Object.values(F[k]||{});return [nm(k),...SEAS.map(y=>{const f=(F[k]||{})[y];return f?[f,heat(1-(f-1)/(mx[y]-1))]:''}),`<b>${av(k)<99?f1(av(k)):'-'}</b>`,v.filter(x=>x==1).length,v.filter(x=>x>0&&x<=3).length]}),'mx ma')+'</div>')}
 function dyn(){const o={};Object.keys(P).forEach(k=>{let s=0,t=0,p=0;for(const y in F[k]||{}){const f=F[k][y];if(!f)continue;const N=Object.keys(T[y]).length;s+=100*(N-f)/Math.max(N-1,1)+(f==1?40:f==2?20:f==3?10:0);if(f==1)t++;if(f<=3)p++}o[k]={s,t,p}});return o}
 function vDyn(){const d=dyn(),r=Object.keys(d).sort((a,b)=>d[b].s-d[a].s),m=d[r[0]]?.s||1;
  return card('👑 Dynasty Rankings','<b>Rationale:</b> every season earns up to 100 points from its final-standings finish, scaled by league size (1st = 100, last = 0). Bonuses reward podiums: +40 champion, +20 runner-up, +10 third. Dynasty score = sum across all seasons, so sustained excellence beats one-hit wonders. Wins/points are not used; only final finish.',
@@ -796,21 +849,12 @@ function vRiv(){const M={};G.forEach(g=>{const [x,y]=[g.a,g.b].sort(),id=x+'||'+
  return card('🔥 All-Time Rivalries','<b>Rationale:</b> Rivalry score = games played − win-differential (balanced series score higher) + 2 per playoff meeting + 0.5 per game decided by under 10 points. Minimum 3 meetings.',
  tbl(['#','Rivalry','Series','Games','Playoff meetings','Close games','Avg margin','Score'],r.map((m,i)=>[i+1,`<b>${nm(m.x)}</b> vs <b>${nm(m.y)}</b>`,`${m.wx}-${m.wy}${m.t?'-'+m.t:''}`,m.g,m.po,m.cl,f1(m.mg/m.g),`<b>${f1(m.sc)}</b>`])))}
 function vData(){const ids={};SEAS.forEach(y=>{for(const i in db.s[y].m)ids[i]=db.s[y].m[i]});Object.values(db.s).forEach(S=>{for(const t in S.t)ids[S.t[t].o]=ids[S.t[t].o]||S.t[t].o});
- return card('🧑‍💼 Manager Mapping & Data','',`<p>Use <b>📥 Import JSON</b> in the header to load one or more ESPN JSON files (season data you import overwrites that season), and <b>💾 Download Dashboard</b> to save a copy with all data permanently embedded.</p>
- <h3>ESPN connection</h3><p class="sub">League ID and output file are saved in the dashboard. <b>espn_s2 and SWID are secrets: they are kept in memory only and are never written into the saved file.</b> Find them in your browser’s cookies for espn.com while logged in.</p>
- <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:10px">
- <label>ESPN league ID<br><input class="fi" value="${esc((db.cfg||{}).id||'')}" oninput="cfg('id',this.value)"></label>
- <label>espn_s2<br><input class="fi" type="password" value="${esc(ES.s2)}" oninput="ES.s2=this.value"></label>
- <label>SWID<br><input class="fi" type="password" placeholder="{XXXXXXXX-…}" value="${esc(ES.sw)}" oninput="ES.sw=this.value"></label>
- <label>Dashboard output file<br><input class="fi" value="${esc((db.cfg||{}).out||'SMGFFL.html')}" oninput="cfg('out',this.value)"></label></div>
- <p><button class="act" onclick="espnImport()">⬇️ Import all seasons from ESPN</button> <button class="act" style="background:var(--n)" onclick="dlScript()">📜 Get fetch script (private leagues)</button></p>
- <div id="es" class="sub"></div>
- <p class="sub"><b>How it works:</b> “Import all seasons” fetches every season’s teams, standings, schedule, box scores and draft straight from ESPN and replaces all current data. This works for <b>public</b> leagues where ESPN allows browser requests. Browsers can’t send the espn_s2/SWID cookies, so for <b>private</b> leagues use “Get fetch script”: it is filled in with your values; run it with Python 3 (<code>python fetch_espn_league.py</code>), then load the JSON file it writes using <b>📥 Import JSON</b>. The output file name is used for the downloaded dashboard and the script’s data file.</p>
+ return card('⚙️ Settings','<b>⚠️ Warning:</b> please do not change anything on this page unless you know exactly what you are doing. Changes to the title or manager mapping affect the whole dashboard.',`<p>Use <b>📥 Import JSON</b> in the header to load one or more ESPN JSON files (season data you import overwrites that season), and <b>💾 Download Dashboard</b> to save a copy with all data permanently embedded.</p>
  <h3>Dashboard title</h3><p class="sub">Shown in the header and browser tab. Download the dashboard to keep it.</p><input id="tt" type="text" value="${esc(dtitle())}" oninput="setTitle(this.value)" style="width:min(420px,100%);padding:8px 10px;border:1px solid var(--line);border-radius:8px;font:inherit"> <button class="act" onclick="db.title='';render()">Reset</button>
  <h3>Canonical manager mapping</h3><p class="sub">One line per ESPN member ID: <code>ID = Manager Name</code>. Give the same name to several IDs to merge them into one manager.</p>
  <textarea id="mp">${esc(Object.keys(ids).map(i=>i+' = '+(db.map[i]||ids[i])).join('\n'))}</textarea><p><button class="act" onclick="applyMap()">Apply mapping</button></p>
  <h3>Seasons loaded</h3><p>${SEAS.join(', ')||'None yet'}</p>`)}
-TABS=[['st','🏆','Standings',vStandings],['h2','⚔️','Head-to-Head',vH2H],['so','🧭','Schedule Strength',vSOS],['rc','📅','Season Records',vRec],['wk','⚡','Weekly Records',vWeekly],['fi','🥇','Finishes',vFin],['dy','👑','Dynasty',vDyn],['lu','🍀','Luck',vLuck],['rc2','🤝','Rivalry Cards',vCards],['dr','🎯','Draft & Legends',vDraft],['bk','🏅','Playoffs & Toilet Bowl',vBrk],['da','🧑‍💼','Managers & Data',vData]];
+TABS=[['dy','👑','Dynasty',vDyn],['st','🏆','Standings',vStandings],['h2','⚔️','Head-to-Head',vH2H],['pb','🌟','Personal Bests',vBests],['rc','📅','Season Breakdowns',()=>vRec()+vSOS()+vFin()],['wk','⚡','Weekly Breakdowns',vWeekly],['rc2','🤝','Rivalries',vCards],['dr','🎯','Draft & Legends',vDraft],['bk','🏅','Playoff Lore',vBrk],['lu','🍀','Luck',vLuck],['da','⚙️','Settings',vData]];
 function render(){build();$('h1').textContent=document.title=dtitle();$('#nav').innerHTML=TABS.map(t=>`<button class="${t[0]==cur?'on':''}" onclick="cur='${t[0]}';render()">${t[1]} ${t[2]}</button>`).join('');
  const t=TABS.find(x=>x[0]==cur);$('#app').innerHTML=(!SEAS.length&&cur!='da')?card('Welcome','','<p>No league data yet. Use <b>📥 Import JSON</b> in the header to import your ESPN JSON files.</p>'):t[3]();
  $('#sub').textContent=SEAS.length?`ESPN Fantasy Football · ${SEAS[0]}–${SEAS[SEAS.length-1]} · ${SEAS.length} seasons`:'ESPN Fantasy Football · all-time';
@@ -830,46 +874,6 @@ async function imp(e){const objs=[];let bad=0;const fl=[...e.target.files];for(c
  if(!n){db.s=old;$('#toast').textContent='No valid season data found in the selected file(s). Existing data kept.';return}
  render();$('#toast').textContent=`Replaced all data with ${n} season record(s) from ${fl.length} file(s)${bad?`, ${bad} unreadable`:''}. Click Download Dashboard to save.`}
 function applyMap(){const m={};$('#mp').value.split('\n').forEach(l=>{const i=l.indexOf('=');if(i>0){const id=l.slice(0,i).trim(),nmv=l.slice(i+1).trim();if(id&&nmv)m[id]=nmv}});db.map=m;render()}
-const ES={s2:'',sw:''};
-function cfg(k,v){(db.cfg=db.cfg||{})[k]=v}
-const eurl=(id,y,q)=>'https://lm-api-reads.fantasy.espn.com/apis/v3/games/ffl/'+(y>=2018?`seasons/${y}/segments/0/leagues/${id}?`:`leagueHistory/${id}?seasonId=${y}&`)+q;
-async function ej(id,y,q){const r=await fetch(eurl(id,y,q));if(!r.ok)throw Error('HTTP '+r.status);const j=await r.json();return Array.isArray(j)?j[0]:j}
-async function espnImport(){const id=((db.cfg||{}).id||'').trim(),st=$('#es');if(!id){st.textContent='Enter an ESPN league ID first.';return}
- try{let cur,y0=new Date().getFullYear();for(const t of [y0,y0-1]){try{cur=await ej(id,t,'view=mSettings&view=mTeam');break}catch(e){if(t==y0-1)throw e}}
-  const ys=[...new Set([cur.seasonId,...((cur.status||{}).previousSeasons||[])])].sort(),out=[];
-  for(const y of ys){st.textContent=`Fetching ${y}… (${out.length}/${ys.length} seasons done)`;const b=await ej(id,y,'view=mTeam&view=mSettings&view=mStandings&view=mMatchupScore&view=mDraftDetail'),wn=Math.min((b.status||{}).latestScoringPeriod||18,18),sch=[];
-   for(let w=1;w<=wn;w++){try{((await ej(id,y,'view=mMatchup&view=mMatchupScore&scoringPeriodId='+w)).schedule||[]).filter(g=>g.matchupPeriodId==w).forEach(g=>sch.push(g))}catch(e){}}
-   if(sch.length)b.schedule=sch;out.push(b)}
-  db.s={};let n=0;out.forEach(o=>n+=ingest(o));render();$('#toast').textContent=`Imported ${n} season(s) from ESPN. Click Download Dashboard to save.`}
- catch(e){st.textContent='Direct fetch failed ('+e.message+'). Browsers cannot send the espn_s2/SWID cookies, so private leagues need the fetch script (button above).'}}
-function dlScript(){const c=db.cfg||{},q=JSON.stringify,out=(c.out||'SMGFFL.html').replace(/\.html?$/i,'')+'-espn-data.json';
- const py=`import json,datetime,urllib.request
-ID=${q(c.id||'')};S2=${q(ES.s2)};SW=${q(ES.sw)};OUT=${q(out)}
-H={'Cookie':'espn_s2='+S2+'; SWID='+SW,'User-Agent':'Mozilla/5.0'}
-def get(y,q):
-    u='https://lm-api-reads.fantasy.espn.com/apis/v3/games/ffl/'+(('seasons/%d/segments/0/leagues/%s?'%(y,ID)) if y>=2018 else ('leagueHistory/%s?seasonId=%d&'%(ID,y)))
-    j=json.load(urllib.request.urlopen(urllib.request.Request(u+q,headers=H)))
-    return j[0] if isinstance(j,list) else j
-y0=datetime.date.today().year
-for t in (y0,y0-1):
-    try:
-        cur=get(t,'view=mSettings&view=mTeam');break
-    except Exception as e:print(t,e)
-ys=sorted(set([cur['seasonId']]+list(cur.get('status',{}).get('previousSeasons',[]))))
-out=[]
-for y in ys:
-    print('Fetching',y)
-    b=get(y,'view=mTeam&view=mSettings&view=mStandings&view=mMatchupScore&view=mDraftDetail');sch=[]
-    for w in range(1,min(b.get('status',{}).get('latestScoringPeriod',18),18)+1):
-        try:sch+=[g for g in get(y,'view=mMatchup&view=mMatchupScore&scoringPeriodId=%d'%w).get('schedule',[]) if g.get('matchupPeriodId')==w]
-        except Exception as e:print(' week',w,e)
-    if sch:b['schedule']=sch
-    out.append(b)
-json.dump(out,open(OUT,'w'))
-print('Wrote',OUT,'- import it with the dashboard Import JSON button')
-`;
- try{const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([py],{type:'text/plain'}));a.download='fetch_espn_league.py';document.body.appendChild(a);a.click();a.remove()}catch(x){}
- showHtml(py,'📜 fetch_espn_league.py (copy if the download was blocked)')}
 function html(){const c=document.documentElement.cloneNode(true);c.querySelector('#db').textContent=JSON.stringify(db).replace(/</g,'\\u003c');c.querySelector('#app').innerHTML='';c.querySelector('#nav').innerHTML='';c.querySelector('#toast').textContent='';c.querySelector('#md').style.display='none';c.querySelector('#mh').value='';c.querySelector('#mh').textContent='';c.querySelector('#cm').textContent='';return '<!DOCTYPE html>\n'+c.outerHTML}
 async function save(){const h=html(),blob=new Blob([h],{type:'text/html'}),nmf=(((db.cfg||{}).out||'SMGFFL.html').replace(/\.html?$/i,''))+'.html';
  if(window.showSaveFilePicker){try{const fh=await showSaveFilePicker({suggestedName:nmf,types:[{description:'HTML',accept:{'text/html':['.html']}}]});const w=await fh.createWritable();await w.write(blob);await w.close();$('#toast').textContent='Saved '+fh.name+' with all data embedded.';return}catch(x){if(x&&x.name=='AbortError')return}}
